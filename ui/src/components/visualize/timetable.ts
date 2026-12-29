@@ -2,7 +2,8 @@
  * 运行图（时空图）逐列车时刻表还原
  *
  * 数据 = /api/result/{id} 返回的 timeseries.a（各交路逐步在线车底数）+ 交路周期（算例配置 routings[].cycle_time_min），
- * 前端据此算出每趟车的始发时刻，算法对照只读文件 `03_可视化算法/viz_rail.py`：
+ * 前端据此算出每趟车的始发时刻，算法对照 v5 包里的只读文件
+ * `给C_接口包_v5_20261110gai00/03_可视化算法/viz_rail.py`：
  *   reconstruct()      —— 由聚合 a(t)/T_r 积分还原每趟车始发时刻
  *   train_positions()  —— 每趟车只跑一个往返 [t_d, t_d + T_r]，跑完交给下一趟
  *
@@ -61,7 +62,7 @@ export interface Timetable {
 
 /** 契约 K1：单端折返周期 = 最小折返 180 s + 缓冲 120 s = 5 min（14 号线取值） */
 const DEFAULT_TURNBACK_MIN = 5
-/** 积分步长，与 viz_rail.reconstruct(fine=0.25) 一致 */
+/** 积分步长，与包内 viz_rail.reconstruct(fine=0.25) 一致 */
 const FINE_MIN = 0.25
 /** 单交路最多还原趟数（防异常数据把图拖垮） */
 const MAX_TRIPS_PER_ROUTE = 400
