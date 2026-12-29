@@ -6,3 +6,7 @@ dist-ssr
 .vscode/*
 !.vscode/extensions.json
 *.log
+# vue-tsc -b 的生成物不能留在 ui/ 根目录：Vite 会优先加载 vite.config.js，盖掉 vite.config.ts
+vite.config.js
+vite.config.d.ts
+*.tsbuildinfo

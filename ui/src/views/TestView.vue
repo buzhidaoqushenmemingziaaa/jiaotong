@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
-import { getBaseURL } from '@/api/client'
+import { getBaseURL, toErrorBody } from '@/api/client'
+import type { ConfigSchema } from '@/api/types'
 
-// 自检项：逐个调用契约端点，验证「接口层 → proxy → Mock」链路是否通
+// 自检项：逐个调用后端的元数据端点，验证「接口层 → proxy → 后端」链路是否通。
+// 只测快端点；求解流程在求解页里验证。
 type CheckItem = {
   name: string
   path: string
@@ -17,11 +19,16 @@ const running = ref(false)
 const checks = ref<CheckItem[]>([
   { name: '健康自检', path: 'GET /api/health', status: 'pending', detail: '' },
   { name: '算例列表', path: 'GET /api/cases', status: 'pending', detail: '' },
-  { name: '表单 schema', path: 'GET /api/meta/schema', status: 'pending', detail: '' },
-  { name: '错误码文案', path: 'GET /api/meta/errors', status: 'pending', detail: '' },
+  { name: '参数定义', path: 'GET /api/describe_config', status: 'pending', detail: '' },
+  { name: '错误码文案', path: 'GET /api/describe_errors', status: 'pending', detail: '' },
 ])
 
-const schemas = ref<any>(null)
+const schemas = ref<ConfigSchema | null>(null)
+const errorMap = ref<Record<string, string>>({})
+/** 错误码表是 {码: 文案}，转成数组给 el-table */
+const errorRows = computed(() =>
+  Object.entries(errorMap.value).map(([code, text]) => ({ code, text })),
+)
 
 function reset() {
   checks.value.forEach((c) => {
@@ -29,6 +36,7 @@ function reset() {
     c.detail = ''
   })
   schemas.value = null
+  errorMap.value = {}
 }
 
 async function run(name: string, fn: () => Promise<any>, summarize: (d: any) => string) {
@@ -40,9 +48,8 @@ async function run(name: string, fn: () => Promise<any>, summarize: (d: any) => 
     item.detail = summarize(res?.data)
   } catch (e: any) {
     item.status = 'fail'
-    item.detail = e?.response?.status
-      ? `HTTP ${e.response.status}`
-      : e?.message || '请求失败'
+    // 后端的错误原文（{error:{code,message}}），不自己编提示
+    item.detail = toErrorBody(e).message
   }
 }
 
@@ -53,13 +60,17 @@ async function runAll() {
   baseURL.value = getBaseURL()
   const started = Date.now()
 
-  await run('健康自检', () => api.health(), (d) => `ok=${d?.ok} · 算例 ${d?.cases?.length ?? 0} 个`)
+  await run('健康自检', () => api.health(), (d) =>
+    d?.engine === 'available'
+      ? `引擎可用 · 算例 ${d.cases} 个 · 任务 ${d.tasks} 个 · ${d.version}`
+      : `引擎不可用：${d?.engine_error ?? '后端没有说明原因'}`,
+  )
   await run('算例列表', () => api.cases(), (d) => {
-    const arr = Array.isArray(d) ? d : d?.cases || []
-    return `共 ${arr.length} 个：${arr.map((x: any) => x.id).join(', ')}`
+    const arr = d?.cases || []
+    return `共 ${arr.length} 个：${arr.map((x: any) => x.case_id).join(', ')}`
   })
   await run(
-    '表单 schema',
+    '参数定义',
     () => api.schema(),
     (d) => {
       schemas.value = d
@@ -67,7 +78,10 @@ async function runAll() {
       return `${d?.groups?.length ?? 0} 组 · ${n} 个字段`
     },
   )
-  await run('错误码文案', () => api.errors(), (d) => `${Object.keys(d || {}).length} 条错误码`)
+  await run('错误码文案', () => api.errors(), (d) => {
+    errorMap.value = d?.errors || {}
+    return `${Object.keys(errorMap.value).length} 条错误码`
+  })
 
   running.value = false
   const passed = checks.value.filter((c) => c.status === 'ok').length
@@ -119,7 +133,7 @@ const tagText = (s: CheckItem['status']) =>
     </el-card>
 
     <el-card v-if="schemas" shadow="never" class="mt">
-      <template #header>表单 schema（describe_config 动态返回）</template>
+      <template #header>参数定义（describe_config 动态返回）</template>
       <el-collapse>
         <el-collapse-item
           v-for="g in schemas.groups"
@@ -142,6 +156,17 @@ const tagText = (s: CheckItem['status']) =>
           </el-table>
         </el-collapse-item>
       </el-collapse>
+    </el-card>
+
+    <el-card v-if="Object.keys(errorMap).length" shadow="never" class="mt">
+      <template #header>
+        错误码文案（describe_errors）
+        <span class="card-note">文案由后端提供；实际出错时页面以后端返回的 message 为准</span>
+      </template>
+      <el-table :data="errorRows" size="small" stripe>
+        <el-table-column prop="code" label="错误码" width="120" />
+        <el-table-column prop="text" label="文案" />
+      </el-table>
     </el-card>
   </div>
 </template>
@@ -171,5 +196,11 @@ const tagText = (s: CheckItem['status']) =>
 code {
   font-family: Consolas, Monaco, monospace;
   color: #177cff;
+}
+.card-note {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: normal;
+  color: var(--el-text-color-secondary);
 }
 </style>

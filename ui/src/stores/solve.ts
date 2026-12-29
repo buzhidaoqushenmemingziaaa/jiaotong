@@ -1,30 +1,38 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '@/api'
+import { toErrorBody } from '@/api/client'
+import type { ApiErrorBody, ReferenceSettlement, SolveRequest, SolveResult, TaskLog, TaskSnapshot } from '@/api/types'
 
 /**
- * 4.1/4.2 产出：求解任务 store + 轮询器
+ * 求解任务 store + 轮询器
  *
  * 关键设计：
- *  1. 状态机 idle → running → done/failed，转换收敛在 submit / applySnapshot / reset
- *     与轮询错误收尾（连续 3 次拉取失败判 failed，防 mock 重启丢任务后无限转圈）。
- *  2. 轮询器内置于 store：setTimeout 递归（不用 setInterval，响应慢也不会重叠），
+ *  1. 状态机 idle → running → done/failed，转换收敛在 submit / applySnapshot / loadResult / reset。
+ *  2. 任务和结果分两步取（真实后端的约定）：轮询 /api/task/{id} 只拿状态、进度、日志；
+ *     看到 done 之后再取 /api/result/{id}。任务失败时没有结果，只有 error{code,message}。
+ *  3. 轮询器内置于 store：setTimeout 递归（不用 setInterval，响应慢也不会重叠），
  *     约 1s 一跳，done/failed 即止；防重入靠 polling 开关。
  *     组件卸载时视图调 stopPolling()（任务在后端照跑）；回页 onMounted 见
- *     running 再 startPolling() 即可续上——与"切页保活"一致的续轮询路径。
- *  3. 提交参数对齐 mock 契约：POST /api/solve { case, peak, time_limit_s } → { task_id }。
- *  4. done 时 summary/cost_terms/timeseries/solver/params_used 落 store，供结果页直接用；
- *     failed 时保留引擎 messages，错误文案由 4.5 查 describe_errors 表渲染，此处不编文案。
+ *     running 再 startPolling() 即可续上。
+ *  4. 进度是 0~100（后端按百分数给）；日志是 {t,msg} 对象数组。
+ *  5. 任务号存在浏览器里：正式算例一次求解要一两分钟，误刷新页面后能接回正在跑的任务，
+ *     或把已完成的结果从后端重新取回来（后端重启后任务会丢，那就回到 idle）。
  */
 
 /** 任务状态机：idle → running → done / failed */
 export type SolveStatus = 'idle' | 'running' | 'done' | 'failed'
 
-/** 提交 /api/solve 的请求参数（与 mock 契约字段一致） */
-export interface SolveParams {
-  case: string
-  peak: string
-  time_limit_s: number
+const POLL_INTERVAL_MS = 1000
+const MAX_POLL_FAILURES = 3
+const STORAGE_KEY = 'rail:lastTask'
+/** 最近提交过求解的算例 id：任务失败后 lastTask 会被清掉，这个单独留着，回页时还选中它 */
+const LAST_CASE_KEY = 'rail:lastCase'
+
+interface SavedTask {
+  taskId: string
+  request: SolveRequest | null
+  status: 'running' | 'done'
 }
 
 export const useSolveStore = defineStore('solve', () => {
@@ -32,96 +40,164 @@ export const useSolveStore = defineStore('solve', () => {
   const status = ref<SolveStatus>('idle')
   const taskId = ref('')
 
-  // ---------- 进度快照字段（/api/task/{id}） ----------
-  /** 0~1 */
+  // ---------- 进度快照（/api/task/{id}） ----------
+  /** 0~100 */
   const progress = ref(0)
   const stage = ref('')
-  const logs = ref<string[]>([])
+  const logs = ref<TaskLog[]>([])
 
-  // ---------- 结果（done 时落 store，供结果页用） ----------
-  const summary = ref<Record<string, any> | null>(null)
-  const costTerms = ref<Record<string, any> | null>(null)
-  const timeseries = ref<Record<string, any> | null>(null)
-  const solver = ref<Record<string, any> | null>(null)
-  const paramsUsed = ref<Record<string, any> | null>(null)
-  const caseId = ref<string>('')
-  /** v2：求解结果态（optimal/infeasible/timeout/failed），替代旧 status_detail */
-  const resultStatus = ref<string>('')
-  /** v2：任务级配置校验结果 {pass, items:[{code,name,pass,detail}]} */
-  const validate = ref<Record<string, any> | null>(null)
-  /** failed 时引擎返回的 messages（契约：{status:"failed", messages:[...]}） */
-  const messages = ref<string[]>([])
-
-  /** 最近一次提交的参数（重跑 / 展示用） */
-  const lastParams = ref<SolveParams | null>(null)
+  // ---------- 结果与错误 ----------
+  /** done 时落 store 的完整结果，供结果页、可视化页直接用 */
+  const result = ref<SolveResult | null>(null)
+  /** failed 时的后端错误，或网络层错误 */
+  const error = ref<ApiErrorBody | null>(null)
+  /** 最近一次提交的请求参数（溯源、重跑、给 ε 上限带默认值） */
+  const request = ref<SolveRequest | null>(null)
 
   const isRunning = computed(() => status.value === 'running')
-  /** 0~100，el-progress 直接用 */
-  const progressPct = computed(() => Math.round(progress.value * 100))
+  const hasResult = computed(() => status.value === 'done' && result.value !== null)
+  /** 当前结果对应的算例：优先结果自带的 case_id */
+  const caseId = computed(() => result.value?.case_id || request.value?.case || '')
+  const peak = computed(() => result.value?.peak || request.value?.peak || '')
+  /** 日志文本行（后端日志是 {t,msg} 对象） */
+  const logLines = computed(() => logs.value.map((l) => `[${Number(l.t).toFixed(1)}s] ${l.msg}`))
 
   /**
-   * 提交 /api/solve 建任务。成功 → running + taskId；网络层失败 → failed。
-   * running 中拒绝重复提交（4.3 按钮禁用之外的第二道保险）。
+   * 最近一次普通求解（非 ε）的参考结算，供求解页给 ε 上限带默认值。
+   * 单独存一份，是因为做完 ε 求解后 result 就换成 ε 的结果了。
+   */
+  const lastPlain = ref<{ caseId: string; peak: string; settlement: ReferenceSettlement } | null>(null)
+
+  // ---------- 浏览器持久化 ----------
+  // 非响应式实现细节，不暴露给视图。存储不可用（隐私模式等）时静默跳过，不影响求解
+  function persist() {
+    try {
+      if (status.value === 'running' || status.value === 'done') {
+        const saved: SavedTask = {
+          taskId: taskId.value,
+          request: request.value,
+          status: status.value,
+        }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+      } else {
+        localStorage.removeItem(STORAGE_KEY)
+      }
+    } catch {
+      /* 存不了就算了 */
+    }
+  }
+
+  /** 记住最近一次普通求解的参考结算（给 ε 上限带默认值用） */
+  function rememberPlain(r: SolveResult) {
+    if (r.mode === 'eps' || r.eps_check || !r.reference_settlement) return
+    lastPlain.value = { caseId: r.case_id, peak: r.peak, settlement: r.reference_settlement }
+  }
+
+  /** 启动时接回上次的任务：正在跑的等视图调 startPolling；已完成的直接把结果取回来 */
+  async function restore() {
+    let saved: SavedTask | null = null
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY)
+      saved = raw ? (JSON.parse(raw) as SavedTask) : null
+    } catch {
+      saved = null
+    }
+    if (!saved?.taskId) return
+    taskId.value = saved.taskId
+    request.value = saved.request ?? null
+    if (saved.status === 'running') {
+      status.value = 'running'
+      stage.value = '接回上次的任务'
+      return
+    }
+    try {
+      const res = await api.result(saved.taskId)
+      result.value = res.data
+      rememberPlain(res.data)
+      progress.value = 100
+      stage.value = '完成'
+      status.value = 'done'
+    } catch {
+      // 后端重启后任务没了：回到 idle，不弹错误
+      taskId.value = ''
+      request.value = null
+      persist()
+    }
+  }
+
+  /**
+   * 提交 /api/solve 建任务。成功 → running + taskId；网络层失败或被后端拒绝 → failed。
+   * running 中拒绝重复提交（按钮禁用之外的第二道保险）。
    * 返回是否成功进入 running。
    */
-  async function submit(params: SolveParams): Promise<boolean> {
+  async function submit(params: SolveRequest): Promise<boolean> {
     if (status.value === 'running') return false
     resetResult()
-    lastParams.value = { ...params }
+    request.value = { ...params }
+    try {
+      localStorage.setItem(LAST_CASE_KEY, params.case)
+    } catch {
+      /* 存不了就算了 */
+    }
+    stage.value = '排队中'
     try {
       const res = await api.solve(params)
       const tid = res.data?.task_id
-      if (!tid) throw new Error('E_NO_TASK_ID')
+      if (!tid) throw new Error('后端没有返回 task_id')
       taskId.value = tid
       status.value = 'running'
-      progress.value = 0
-      stage.value = '排队'
-      logs.value = []
+      persist()
       return true
     } catch (e: unknown) {
       status.value = 'failed'
       taskId.value = ''
-      messages.value = [e instanceof Error ? e.message : String(e)]
+      error.value = toErrorBody(e)
+      persist()
       return false
     }
   }
 
   /**
-   * 应用一次 /api/task/{id} 快照 —— 运行期状态转换的唯一入口。
-   * 非本任务 / 非 running 期的快照直接丢弃（防轮询串包）。
+   * 应用一次 /api/task/{id} 快照。非本任务 / 非 running 期的快照直接丢弃（防轮询串包）。
+   * 这里只处理排队、运行、失败三种；done 要再取一次结果，见 loadResult。
    */
-  function applySnapshot(d: any) {
+  function applySnapshot(d: TaskSnapshot) {
     if (!d || status.value !== 'running') return
     if (d.task_id && d.task_id !== taskId.value) return
-    progress.value = d.progress ?? progress.value
+    progress.value = Math.max(0, Math.min(100, Number(d.progress) || 0))
     stage.value = d.stage ?? stage.value
     if (Array.isArray(d.logs)) logs.value = d.logs
-    if (d.status === 'done') {
-      status.value = 'done'
-      progress.value = 1
-      summary.value = d.summary ?? null
-      costTerms.value = d.cost_terms ?? null
-      timeseries.value = d.timeseries ?? null
-      solver.value = d.solver ?? null
-      paramsUsed.value = d.params_used ?? null
-      caseId.value = d.case_id ?? caseId.value
-      resultStatus.value = d.result_status ?? ''
-      validate.value = d.validate ?? null
-    } else if (d.status === 'failed') {
+    if (d.status === 'failed') {
       status.value = 'failed'
-      messages.value = Array.isArray(d.messages) ? d.messages : []
-      resultStatus.value = d.result_status ?? ''
-      validate.value = d.validate ?? null
+      error.value = d.error ?? { code: 'E_UNKNOWN', message: '求解失败，后端没有给出原因' }
+      persist()
+      stopPolling()
     }
   }
 
-  // ---------- 4.2 轮询器 ----------
-  // 非响应式实现细节：定时器句柄 / 循环开关 / 连续失败计数，不暴露给视图
+  /** 任务 done 后取完整结果；取不到（E4005、网络抖动）按失败处理 */
+  async function loadResult() {
+    try {
+      const res = await api.result(taskId.value)
+      result.value = res.data
+      rememberPlain(res.data)
+      progress.value = 100
+      stage.value = '完成'
+      status.value = 'done'
+    } catch (e: unknown) {
+      status.value = 'failed'
+      error.value = toErrorBody(e)
+    } finally {
+      persist()
+      stopPolling()
+    }
+  }
+
+  // ---------- 轮询器 ----------
+  // 非响应式实现细节：定时器句柄 / 轮询开关 / 连续失败计数，不暴露给视图
   let timer: ReturnType<typeof setTimeout> | null = null
   let polling = false
   let failCount = 0
-  const POLL_INTERVAL_MS = 1000
-  const MAX_POLL_FAILURES = 3
 
   /**
    * 开始轮询 /api/task/{id}。防重入：已在轮询 / 非 running / 无 taskId 直接返回。
@@ -136,12 +212,18 @@ export const useSolveStore = defineStore('solve', () => {
       try {
         const res = await api.task(taskId.value)
         failCount = 0
-        applySnapshot(res.data) // done/failed 的状态转换在这里发生
+        if (res.data?.status === 'done') {
+          // done 的状态转换在 loadResult 里发生
+          await loadResult()
+        } else {
+          applySnapshot(res.data)
+        }
       } catch (e: unknown) {
-        // 偶发抖动不杀任务；连续超限才判 failed（如 mock 重启把任务丢了）
+        // 偶发抖动不杀任务；连续超限才判 failed（如后端重启把任务丢了）
         if (++failCount >= MAX_POLL_FAILURES) {
           status.value = 'failed'
-          messages.value = [e instanceof Error ? e.message : String(e)]
+          error.value = toErrorBody(e)
+          persist()
         }
       }
       if (polling && status.value === 'running') {
@@ -163,15 +245,11 @@ export const useSolveStore = defineStore('solve', () => {
   }
 
   function resetResult() {
-    summary.value = null
-    costTerms.value = null
-    timeseries.value = null
-    solver.value = null
-    paramsUsed.value = null
-    caseId.value = ''
-    resultStatus.value = ''
-    validate.value = null
-    messages.value = []
+    result.value = null
+    error.value = null
+    logs.value = []
+    progress.value = 0
+    stage.value = ''
   }
 
   /** 回到 idle 并清空任务（开始新一次求解 / 用户主动重置时用）；先停轮询防泄漏 */
@@ -179,11 +257,22 @@ export const useSolveStore = defineStore('solve', () => {
     stopPolling()
     status.value = 'idle'
     taskId.value = ''
-    progress.value = 0
-    stage.value = ''
-    logs.value = []
+    request.value = null
     resetResult()
+    persist()
   }
+
+  /** 上次提交过求解的算例 id（任务失败后也还在）；没有返回空串。页面进来时用它作默认选中项 */
+  function lastCaseId(): string {
+    if (request.value?.case) return request.value.case
+    try {
+      return localStorage.getItem(LAST_CASE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  void restore()
 
   return {
     status,
@@ -191,22 +280,20 @@ export const useSolveStore = defineStore('solve', () => {
     progress,
     stage,
     logs,
-    summary,
-    costTerms,
-    timeseries,
-    solver,
-    paramsUsed,
-    caseId,
-    resultStatus,
-    validate,
-    messages,
-    lastParams,
+    logLines,
+    result,
+    error,
+    request,
+    lastPlain,
     isRunning,
-    progressPct,
+    hasResult,
+    caseId,
+    peak,
     submit,
     applySnapshot,
     startPolling,
     stopPolling,
     reset,
+    lastCaseId,
   }
 })

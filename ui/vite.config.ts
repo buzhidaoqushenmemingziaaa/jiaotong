@@ -3,11 +3,11 @@ import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
 // Vite 配置：
-// - dev 用代理把 /api 转发到 Mock 后端（避免 CORS，即便 mock 已带 CORS 也更省事）
-// - baseURL 通过 .env 的 VITE_API_BASE 控制：开发走 /api（proxy），生产留空走同源
+// - dev 用代理把 /api 转发到真实后端 :8017（后端已带 CORS，走代理是为了不用配 baseURL）
+// - baseURL 通过 .env 的 VITE_API_BASE 控制：开发走 /api（proxy），部署时留空走同源或填后端根地址
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const mockTarget = env.VITE_MOCK_TARGET || 'http://127.0.0.1:8800'
+  const backendTarget = env.VITE_BACKEND_TARGET || 'http://127.0.0.1:8017'
 
   return {
     plugins: [vue()],
@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       proxy: {
         '/api': {
-          target: mockTarget,
+          target: backendTarget,
           changeOrigin: true,
         },
       },

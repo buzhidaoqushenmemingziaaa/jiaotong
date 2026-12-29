@@ -1,34 +1,35 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import { getBaseURL, setBaseURL } from '@/api/client'
+import { computed, ref } from 'vue'
+import { api } from '@/api'
+import { getBaseURL, setBaseURL, toErrorBody } from '@/api/client'
+import type { Health } from '@/api/types'
 
-// 全局状态：后端环境切换 + 健康自检结果
-// 验收硬标准：mock ↔ 真后端 切换时前端代码不改一行
+// 全局状态：后端地址 + 健康自检结果。算例列表在 stores/cases.ts
 export const useAppStore = defineStore('app', () => {
-  // 当前 baseURL（mock: 空/dev proxy 或直连 mock:8800；真后端: 同源空）
+  /** 当前 baseURL：留空表示走 Vite proxy 或同源；指向别的后端时填后端根地址 */
   const baseURL = ref(getBaseURL())
-  // 标记当前是否指向 mock（联调验收用）
-  const isMock = ref(true)
-  // 健康自检返回的算例列表
-  const cases = ref<string[]>([])
+  const health = ref<Health | null>(null)
   const lastError = ref('')
 
-  function switchBackend(base: string, mock: boolean) {
-    setBaseURL(base)
-    baseURL.value = base
-    isMock.value = mock
-  }
+  /** 后端可用 = /api/health 返回 ok 且引擎 available */
+  const online = computed(() => health.value?.ok === true && health.value.engine === 'available')
 
   async function checkHealth() {
     try {
-      const res = await import('@/api').then((m) => m.api.health())
-      cases.value = res?.data?.cases ?? []
+      const res = await api.health()
+      health.value = res.data
       lastError.value = ''
-    } catch (e: any) {
-      lastError.value = e?.message || '健康检查失败'
-      cases.value = []
+    } catch (e: unknown) {
+      health.value = null
+      lastError.value = toErrorBody(e).message
     }
   }
 
-  return { baseURL, isMock, cases, lastError, switchBackend, checkHealth }
+  function switchBackend(base: string) {
+    setBaseURL(base)
+    baseURL.value = base
+    void checkHealth()
+  }
+
+  return { baseURL, health, online, lastError, checkHealth, switchBackend }
 })

@@ -1,202 +1,118 @@
 <script setup lang="ts">
 /**
- * 参数配置页 —— 3.4 接入 Pinia store
+ * 参数说明页（只读）
  *
- * 数据来源全部改为 useConfigStore：
- *  - schema / config 放在 store，切页回来不丢（3.2、3.3 时是组件内局部 ref）
- *  - 值以点分 key 读写，store 内部转成嵌套结构（提交给引擎的形态）
- *
- * 布局规则（3.3）不变：按 groups 渲染折叠面板，列表字段整行、标量两列。
- * 校验规则（3.5）：由 schema 的 required 自动生成，只做必填性；业务校验归引擎。
- * 校验提交（3.6）：本地必填通过后 POST /api/config/validate，错误码经 describe_errors() 查表渲染。
+ * 原来这里是按 describe_config 自动生成的可编辑表单。真实后端上那条路走不通：
+ * 没有配置校验接口、字段没有默认值、也没有接口能取到算例配置来预填。
+ * 所以这一页改成「参数说明书」：
+ *  - 字段的名称、类型、单位、说明全部来自后端 describe_config，不手抄。
+ *  - 「当前取值」一列读的是前端打包的算例配置副本（src/data/cases）。
+ *  - 能调的那几个参数在求解页的调参面板里。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
-import type { FormInstance } from 'element-plus'
-import { api } from '@/api'
-import { useConfigStore } from '@/stores/config'
-import { type FieldDef, buildRules } from '@/components/config/fieldTypes'
-import FieldRenderer from '@/components/config/FieldRenderer.vue'
+import { computed, onMounted, ref } from 'vue'
+import { useCasesStore } from '@/stores/cases'
+import { useMetaStore } from '@/stores/meta'
+import { useSolveStore } from '@/stores/solve'
+import { describeField, type ValueView } from '@/domain/describeValue'
 
-const store = useConfigStore()
-const { schema, config, loading, error } = storeToRefs(store)
+const metaStore = useMetaStore()
+const casesStore = useCasesStore()
+const solveStore = useSolveStore()
 
-/** 展开的分组 id（纯布局状态，不属于配置数据，留在组件内） */
-const activeGroups = ref<string[]>([])
+const caseId = ref('')
+/** 展开的分组 id；默认全展开 */
+const openGroups = ref<string[]>([])
 
-// schema 就绪后默认全部展开
-watch(
-  schema,
-  (s) => {
-    activeGroups.value = s.groups.map((g) => g.id)
-  },
-  { immediate: true },
-)
+const cfg = computed(() => casesStore.configFor(caseId.value))
+const fieldCount = computed(() => metaStore.schema.groups.reduce((s, g) => s + g.fields.length, 0))
 
-onMounted(() => {
-  store.loadSchema()
-  store.loadErrors()
+function valueOf(key: string): ValueView {
+  return describeField(cfg.value, key)
+}
+
+onMounted(async () => {
+  await Promise.all([metaStore.loadSchema(), casesStore.load()])
+  if (!openGroups.value.length) openGroups.value = metaStore.schema.groups.map((g) => g.id)
+  // 默认看上次求解过的算例，没有就看第一个
+  caseId.value =
+    casesStore.list.find((c) => c.case_id === solveStore.caseId)?.case_id ?? casesStore.list[0]?.case_id ?? ''
 })
-
-/**
- * 栅格宽度（24 栅格制）：列表类字段（车站列表、配属数组等）信息量大，占整行；
- * 标量字段两列并排，面板不至于过高。
- *
- * 用固定 :span 而非 :md 响应式断点——MVP 口径不做响应式（00_先读C.md §6），
- * 且断点在窄窗口下会静默退回整行，让"并排"设计失效。
- */
-function spanOf(field: FieldDef): number {
-  return field.type.startsWith('list[') ? 24 : 12
-}
-
-/** 总字段数，用于顶部统计 */
-const fieldCount = computed(() => store.fields.length)
-
-// ---------- 3.5 / 3.6 校验 ----------
-
-const formRef = ref<FormInstance>()
-/** 规则由 schema 自动生成，只含必填性；业务规则归引擎的 validate.py */
-const rules = computed(() => buildRules(store.fields))
-
-/** 校验报告（3.6 起由引擎的 /api/config/validate 产出） */
-const report = ref<{
-  ok: boolean
-  summary: string
-  items: Array<{ label: string; code: string; text: string }>
-} | null>(null)
-const submitting = ref(false)
-
-/** 错误项：v2 契约 item 形态 {code, name, pass, detail}，无 field 字段 */
-
-/**
- * 校验配置。两关：① 本地必填（快速反馈，挡在提交前）→ ② 引擎判定（权威）。
- *
- * ★ 引擎回包里的 message 字段被弃用：按契约 §1.5，C 只做 code → 文案 的查表渲染，
- *   说明文字一律取 describe_errors()，字段名取 schema 的 label。
- */
-async function onValidate() {
-  if (!formRef.value) return
-  report.value = null
-
-  try {
-    await formRef.value.validate()
-  } catch {
-    report.value = {
-      ok: false,
-      summary: '存在未填写的必填项，请检查标红字段',
-      items: [],
-    }
-    return
-  }
-
-  submitting.value = true
-  try {
-    // 先确保错误码表就绪，否则 errorText 会退化成原始 code（首次进页面时表可能还在路上）
-    await store.loadErrors()
-
-    const res = await api.validate({ config: store.toPayload() })
-    const data = (res.data ?? {}) as {
-      pass?: boolean
-      items?: Array<{ name?: string; code?: string; pass?: boolean; detail?: string }>
-    }
-    const items = (data.items ?? []).map((it) => {
-      const code = it.code ?? ''
-      return { label: it.name ?? '', code, text: it.detail ?? store.errorText(code) }
-    })
-    const pass = !!data.pass && items.length === 0
-    report.value = {
-      ok: pass,
-      summary: pass ? '引擎校验通过' : `引擎校验未通过，共 ${items.length} 项`,
-      items,
-    }
-  } catch (e: unknown) {
-    report.value = {
-      ok: false,
-      summary: e instanceof Error ? `提交校验失败：${e.message}` : '提交校验失败',
-      items: [],
-    }
-  } finally {
-    submitting.value = false
-  }
-}
-
-function onReset() {
-  store.reset()
-  report.value = null
-  formRef.value?.clearValidate()
-}
 </script>
 
 <template>
-  <div v-loading="loading" class="config-view">
-    <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" />
+  <div v-loading="metaStore.schema.groups.length === 0" class="config-view">
+    <el-alert
+      v-if="metaStore.schemaError"
+      type="error"
+      :closable="false"
+      show-icon
+      :title="`参数定义拉取失败：${metaStore.schemaError}`"
+    />
 
     <el-alert
-      v-else-if="!loading && fieldCount > 0"
+      v-else-if="fieldCount > 0"
       type="info"
       :closable="false"
       show-icon
-      :title="`共 ${schema.groups.length} 组、${fieldCount} 个字段，均由后端 describe_config() 动态生成`"
+      :title="`共 ${metaStore.schema.groups.length} 组、${fieldCount} 个字段，名称、类型和说明均由后端 describe_config 动态生成。本页只读；可调的参数在求解页。`"
     />
 
-    <el-form
-      ref="formRef"
-      :model="config"
-      :rules="rules"
-      label-position="top"
-      class="cfg-form"
-    >
-      <el-collapse v-model="activeGroups" class="cfg-collapse">
-        <el-collapse-item v-for="g in schema.groups" :key="g.id" :name="g.id">
+    <el-card v-if="casesStore.list.length" shadow="never">
+      <span class="pick-label">查看哪个算例的取值</span>
+      <el-select v-model="caseId" class="case-select">
+        <el-option
+          v-for="c in casesStore.list"
+          :key="c.case_id"
+          :value="c.case_id"
+          :label="`${c.name}（${c.case_id}）`"
+        />
+      </el-select>
+      <span v-if="!cfg" class="pick-note">前端没有打包这个算例的配置，取值无法显示。运行 npm run sync:cases</span>
+      <span v-else class="pick-note">{{ cfg.meta.line_name }}</span>
+    </el-card>
+
+    <el-card shadow="never">
+      <el-collapse v-model="openGroups" class="cfg-collapse">
+        <el-collapse-item v-for="g in metaStore.schema.groups" :key="g.id" :name="g.id">
           <template #title>
             <span class="group-title">{{ g.title }}</span>
             <span class="group-count">{{ g.fields.length }} 项</span>
           </template>
 
-          <el-row :gutter="20">
-            <el-col v-for="f in g.fields" :key="f.key" :span="spanOf(f)">
-              <FieldRenderer
-                :field="f"
-                :model-value="store.getValue(f.key)"
-                @update:model-value="(v: unknown) => store.setValue(f.key, v)"
-              />
-            </el-col>
-          </el-row>
+          <el-table :data="g.fields" size="small" stripe>
+            <el-table-column label="参数" min-width="180">
+              <template #default="{ row }">
+                <div>{{ row.label }}</div>
+                <code class="key">{{ row.key }}</code>
+              </template>
+            </el-table-column>
+            <el-table-column prop="type" label="类型" width="110" />
+            <el-table-column label="单位" width="90">
+              <template #default="{ row }">{{ row.unit || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="必填" width="64" align="center">
+              <template #default="{ row }">{{ row.required ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column :label="`当前取值（${caseId || '未选择算例'}）`" min-width="260">
+              <template #default="{ row }">
+                <el-tooltip
+                  v-if="valueOf(row.key).full"
+                  :content="valueOf(row.key).full"
+                  placement="top"
+                  popper-class="value-popper"
+                >
+                  <span class="value has-full">{{ valueOf(row.key).text }}</span>
+                </el-tooltip>
+                <span v-else class="value">{{ valueOf(row.key).text }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="doc" label="说明" min-width="220" />
+          </el-table>
         </el-collapse-item>
       </el-collapse>
 
-      <el-empty
-        v-if="!loading && schema.groups.length === 0"
-        description="schema 为空"
-      />
-    </el-form>
-
-    <div class="cfg-actions">
-      <el-button type="primary" :loading="submitting" @click="onValidate">
-        校验配置
-      </el-button>
-      <el-button @click="onReset">恢复默认值</el-button>
-    </div>
-
-    <el-alert
-      v-if="report"
-      :type="report.ok ? 'success' : 'error'"
-      :closable="false"
-      show-icon
-      :title="report.summary"
-    />
-
-    <el-table
-      v-if="report && report.items.length"
-      :data="report.items"
-      size="small"
-      border
-    >
-      <el-table-column prop="label" label="字段" min-width="140" />
-      <el-table-column prop="code" label="错误码" min-width="170" />
-      <el-table-column prop="text" label="说明" min-width="200" />
-    </el-table>
-
+      <el-empty v-if="!metaStore.schemaError && fieldCount === 0" description="后端返回的参数定义为空" />
+    </el-card>
   </div>
 </template>
 
@@ -208,17 +124,24 @@ function onReset() {
   min-height: 200px;
 }
 
-.cfg-form {
-  background: #fff;
-  border-radius: 6px;
-  padding: 4px 16px 8px;
+.pick-label {
+  margin-right: 8px;
+  font-size: 14px;
+  color: #606266;
+}
+.case-select {
+  width: 360px;
+}
+.pick-note {
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .group-title {
   font-weight: 600;
   color: #303133;
 }
-
 .group-count {
   margin-left: 8px;
   font-size: 12px;
@@ -226,9 +149,30 @@ function onReset() {
   color: #909399;
 }
 
-.cfg-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.key {
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: #909399;
+}
+.value {
+  font-size: 13px;
+  word-break: break-all;
+}
+.value.has-full {
+  color: #177cff;
+  cursor: help;
+}
+</style>
+
+<style>
+/* 完整取值的悬浮层：等宽、限高可滚动（popper 挂在 body 下，不能用 scoped） */
+.value-popper {
+  max-width: 560px;
+  max-height: 360px;
+  overflow: auto;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
 }
 </style>

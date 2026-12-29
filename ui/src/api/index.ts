@@ -1,56 +1,58 @@
-import { http } from './client'
+import { http, LONG_TIMEOUT_MS } from './client'
+import type {
+  CaseInfo,
+  CompareRequest,
+  CompareResponse,
+  ConfigSchema,
+  Health,
+  SolveRequest,
+  SolveResult,
+  SweepRequest,
+  SweepResponse,
+  TaskSnapshot,
+} from './types'
 
-// 八个契约端点封装（对照 00_先读C.md §7）
-// 类型先粗略标 any，待后续步骤对照结果 schema 补强
+// 真实后端的 9 个端点（对照 04_后端服务/api_server.py 的 do_GET / do_POST）
+// - 任务与结果分开：先轮询 /api/task/{id}，done 之后再取 /api/result/{id}
+// - 不存在的端点不要再加回来：/api/meta/*、/api/task/{id}/series、/api/config/validate、/api/export/*
+// - 各函数返回 axios 响应，数据在 res.data 里
 
 export const api = {
-  /** 自检，返回可用算例 */
+  /** 服务与引擎状态 */
   health() {
-    return http.get<any>('/api/health')
+    return http.get<Health>('/api/health')
   },
-  /** 算例列表（返回 {cases:[...]}） */
+  /** 算例列表（只有计数，没有配置内容） */
   cases() {
-    return http.get<{ cases: any[] }>('/api/cases')
+    return http.get<{ cases: CaseInfo[] }>('/api/cases')
   },
-  /** 表单字段定义（describe_config，动态生成表单） */
+  /** 参数字段定义（describe_config，只读展示用） */
   schema() {
-    return http.get<any>('/api/meta/schema')
+    return http.get<ConfigSchema>('/api/describe_config')
   },
-  /** 错误码 → 中文文案（describe_errors） */
+  /** 错误码 → 中文文案（describe_errors）。外面包了一层 {errors} */
   errors() {
-    return http.get<Record<string, string>>('/api/meta/errors')
+    return http.get<{ errors: Record<string, string> }>('/api/describe_errors')
   },
-  /** 求解可用参数元信息（v2 新增） */
-  metaParams() {
-    return http.get<any>('/api/meta/params')
+  /** 提交求解（异步）→ { task_id } */
+  solve(payload: SolveRequest) {
+    return http.post<{ task_id: string; status: string; mode?: string }>('/api/solve', payload)
   },
-  /** 建任务 → { task_id } */
-  solve(payload: any) {
-    return http.post<{ task_id: string }>('/api/solve', payload)
-  },
-  /** 进度 / 结果摘要 / 时序 */
+  /** 任务状态 + 进度 + 日志，不带结果 */
   task(id: string) {
-    return http.get<any>(`/api/task/${id}`)
+    return http.get<TaskSnapshot>(`/api/task/${id}`)
   },
-  /** 只要时序明细 */
-  series(id: string) {
-    return http.get<any>(`/api/task/${id}/series`)
+  /** 完整结果。任务没完成时后端返回 E4005 */
+  result(id: string) {
+    return http.get<SolveResult>(`/api/result/${id}`)
   },
-  /** 多方案对比 */
-  compare(payload: any) {
-    return http.post<any>('/api/compare', payload)
+  /** 方案对比（同步执行，耗时长） */
+  compare(payload: CompareRequest) {
+    return http.post<CompareResponse>('/api/compare', payload, { timeout: LONG_TIMEOUT_MS })
   },
-  /** 敏感性扫描 */
-  sweep(payload: any) {
-    return http.post<any>('/api/sweep', payload)
-  },
-  /** 配置校验 */
-  validate(payload: any) {
-    return http.post<any>('/api/config/validate', payload)
-  },
-  /** 导出结果 */
-  exportResult(id: string) {
-    return http.get<any>(`/api/export/${id}.json`)
+  /** 敏感性扫描（同步执行，耗时长） */
+  sweep(payload: SweepRequest) {
+    return http.post<SweepResponse>('/api/sweep', payload, { timeout: LONG_TIMEOUT_MS })
   },
 }
 

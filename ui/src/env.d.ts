@@ -8,7 +8,7 @@ declare module '*.vue' {
 
 interface ImportMetaEnv {
   readonly VITE_API_BASE: string
-  readonly VITE_MOCK_TARGET?: string
+  readonly VITE_BACKEND_TARGET?: string
 }
 interface ImportMeta {
   readonly env: ImportMetaEnv

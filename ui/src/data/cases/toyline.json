@@ -1,0 +1,243 @@
+{
+ "_schema_version": "1.0",
+ "_description": "迷你测试线（Toy Line）——仅用于验证代码的通用性，不用于论文算例。结构与深圳14号线刻意做出差异：6 站 vs 18 站、2 交路 vs 3 交路、1 车场 vs 2 车场、8 时段 vs 16 时段、档位间隔 1 列 vs 2 列。同一份 run_case 不改一行代码跑通本文件与 line14.json，即为通用性的硬证据。",
+ "_purpose": "通用性验收夹具（test fixture），不是数据。参数可自行修改。",
+ "_placeholders": [],
+ "meta": {
+  "case_id": "TOY6",
+  "line_name": "通用性测试线（6 站）",
+  "city": "—",
+  "automation_level": "GoA4",
+  "data_provenance": "人工构造的测试夹具",
+  "station_source": "无（自造）"
+ },
+ "line": {
+  "stations": [
+   "S1",
+   "S2",
+   "S3",
+   "S4",
+   "S5",
+   "S6"
+  ],
+  "total_length_km": 12.0,
+  "design_speed_kmh": 80,
+  "max_operating_speed_kmh": 80,
+  "train_type": "B",
+  "cars_per_train": 4,
+  "capacity_pax": 800,
+  "capacity_max_pax": 1120,
+  "stand_density_nominal": 6.0,
+  "stand_density_max": 9.0,
+  "section_length_km": [
+   2.2,
+   2.2,
+   2.2,
+   2.7,
+   2.7
+  ],
+  "section_speed_limit_kmh": [
+   80,
+   80,
+   80,
+   80,
+   80
+  ],
+  "dwell_time_s": [
+   30,
+   30,
+   30,
+   30,
+   30,
+   30
+  ],
+  "run_time_min": [
+   1.666667,
+   1.666667,
+   1.666667,
+   2.0,
+   2.0
+  ],
+  "_run_time_note": "构造为与两个交路的 R{r} 严格自洽：Σ(1..3)=5.0、Σ(1..5)=9.0 min；加每站 30 s 停站后（S1–S4 为 4 站 = 2.0 min，S1–S6 为 6 站 = 3.0 min），单程时间分别为 7.0 / 12.0 min。",
+  "min_headway_s": {
+   "shared": 150,
+   "exclusive": 180,
+   "shared_sections": [
+    1,
+    2,
+    3
+   ]
+  },
+  "_min_headway_note": "区段 1-3 为共线段（两个交路都经过），适用紧间隔 150 s；区段 4-5 仅 r0 经过，180 s。"
+ },
+ "routings": [
+  {
+   "id": "r0",
+   "name": "全线",
+   "short_name": "全线",
+   "origin": 1,
+   "terminus": 6,
+   "origin_name": "S1",
+   "terminus_name": "S6",
+   "station_count": 6,
+   "section_count": 5,
+   "run_time_min": 12.0,
+   "cycle_time_min": 32.0,
+   "is_full_line": true
+  },
+  {
+   "id": "r1",
+   "name": "S4 折返",
+   "short_name": "S4",
+   "origin": 1,
+   "terminus": 4,
+   "origin_name": "S1",
+   "terminus_name": "S4",
+   "station_count": 4,
+   "section_count": 3,
+   "run_time_min": 7.0,
+   "cycle_time_min": 22.0,
+   "is_full_line": false
+  }
+ ],
+ "_routing_note": "两条交路共用 S1 端。共线段 = S1–S4（区段 1-3），承担两条交路的列车。cycle_time_min = 2 × run_time_min + 2 × turnback_cycle_min(4.0) = 32 / 22。",
+ "turnback_cycle_min": 4.0,
+ "turnback_recovery_min": 1.0,
+ "_turnback_cycle_note": "单端折返周期 = 最小折返时间 3.0 + 缓冲 1.0 = 4.0 min。",
+ "turnbacks": [
+  {
+   "station": 1,
+   "name": "S1",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 24.0,
+   "tracks": 2
+  },
+  {
+   "station": 4,
+   "name": "S4",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 12.0,
+   "tracks": 1
+  },
+  {
+   "station": 6,
+   "name": "S6",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 24.0,
+   "tracks": 2
+  }
+ ],
+ "_turnback_note": "折返站集合 {1, 4, 6}。能力为实际值，对应理论上限 40 / 20 / 40 列/h。",
+ "depots": [
+  {
+   "id": "D1",
+   "name": "S6 车辆段",
+   "station": 6,
+   "station_name": "S6",
+   "tau_min": null,
+   "tau_steps": null,
+   "u_max_tph": 16,
+   "fleet_size": 12,
+   "parking_slots": 14,
+   "lead_tracks": 1
+  }
+ ],
+ "_depot_note": "单一车场（14 号线是两个）。u_max_tph = 16 为 Δ 换算系数 4 的整数倍。",
+ "scenario": {
+  "decision_period_min": 15,
+  "horizon_steps": 8,
+  "horizon_span_min": 120,
+  "peaks": [
+   "morning"
+  ],
+  "model_peaks_independently": true,
+  "min_routing_hold_steps": 2,
+  "min_fleet_per_routing": 2,
+  "max_fleet_total": 12,
+  "fleet_step": 1,
+  "reprep_steps": 0,
+  "target_peak_plan": {
+   "morning": {
+    "r0": 6,
+    "r1": 4
+   }
+  },
+  "forecast_error_mape": 0.1,
+  "forecast_error_mode": "per_cell_uniform",
+  "weights": {
+   "alpha": 0.4,
+   "beta": 0.3,
+   "gamma": 0.2,
+   "delta": 0.1
+  },
+  "hold_cost": 1.0,
+  "crowding_rho_lower": 1.0,
+  "crowding_rho_upper": 1.4,
+  "initial": {
+   "morning": {
+    "fleet_per_routing": {
+     "r0": 3,
+     "r1": 0
+    },
+    "standby_per_depot": {
+     "D1": 0
+    },
+    "initial_online_per_depot": {
+     "D1": 3
+    },
+    "online_per_depot": {
+     "D1": 3
+    }
+   }
+  },
+  "_initial_note": "只建一个峰（morning），用于快速验证。"
+ },
+ "demand": {
+  "source": "synthetic",
+  "calibration": "test_fixture",
+  "profile": "trapezoid",
+  "profile_params": {
+   "ramp_up_steps": 2,
+   "plateau_steps": 4,
+   "ramp_down_steps": 2
+  },
+  "section_flow_peak_pax_per_h": {
+   "morning": [
+    22000,
+    20000,
+    17000,
+    9500,
+    6000
+   ]
+  },
+  "_demand_note": "人工构造，量级刻意设在能力边界附近，使四项成本都能被激活（岗厦北端两个区段出现拥挤缺口）。"
+ },
+ "experiment": {
+  "tau_steps_scan": [
+   0,
+   1
+  ],
+  "umax_tph_scan": [
+   8,
+   16
+  ],
+  "mape_scan": [
+   0.1
+  ],
+  "seeds": [
+   0
+  ],
+  "baseline": "no_lag_no_forecast_error"
+ },
+ "output": {
+  "dir": "results/TOY6",
+  "write_csv": true,
+  "write_json": true,
+  "write_figures": true,
+  "figure_format": "png",
+  "figure_dpi": 120
+ }
+}

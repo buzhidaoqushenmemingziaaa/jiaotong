@@ -3,11 +3,13 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter, type RouteRecordRaw } from 'vue-router'
 import { Fold, Menu as IconMenu, Expand, Connection, Monitor } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
+import { useCasesStore } from '@/stores/cases'
 import { ElMessage } from 'element-plus'
 
 const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
+const cases = useCasesStore()
 
 const isCollapse = ref(false)
 const activeMenu = computed(() => route.path)
@@ -21,20 +23,16 @@ const menuItems = computed(() => {
 
 const currentTitle = computed(() => (route.meta.title as string) || '首页')
 
-async function toggleBackend() {
-  // 验收演示用：一键切换 mock ↔ 真后端，前端代码不改
-  if (app.isMock) {
-    app.switchBackend('', false)
-    ElMessage.success('已切换到真后端（同源）')
-  } else {
-    app.switchBackend('http://127.0.0.1:8800', true)
-    ElMessage.success('已切换到 Mock 后端（8800）')
-  }
-  await app.checkHealth()
+/** 重新连接：后端重启或换地址后手动刷一次健康状态和算例列表 */
+async function reconnect() {
+  await Promise.all([app.checkHealth(), cases.load(true)])
+  if (app.online) ElMessage.success(`后端正常，共 ${cases.list.length} 个算例`)
+  else ElMessage.error(app.lastError || '后端未连接')
 }
 
 onMounted(() => {
   app.checkHealth()
+  cases.load()
 })
 </script>
 
@@ -68,18 +66,24 @@ onMounted(() => {
           <span class="page-title">{{ currentTitle }}</span>
         </div>
         <div class="header-right">
-          <el-tag :type="app.isMock ? 'warning' : 'success'" size="small" effect="dark">
+          <el-tag :type="app.online ? 'success' : 'danger'" size="small" effect="dark">
             <el-icon style="vertical-align: middle"><Monitor /></el-icon>
-            {{ app.isMock ? 'Mock 后端' : '真后端' }}
+            {{ app.online ? '后端正常' : '后端未连接' }}
           </el-tag>
-          <el-tag
-            :type="app.cases.length ? 'success' : 'danger'"
-            size="small"
-            effect="plain"
+          <el-tooltip
+            :disabled="app.online"
+            :content="app.lastError || '还没有连上后端'"
+            placement="bottom"
           >
-            {{ app.cases.length ? `算例 ${app.cases.length}` : app.lastError || '未连接' }}
-          </el-tag>
-          <el-button size="small" plain @click="toggleBackend">切换后端</el-button>
+            <el-tag
+              :type="app.online ? 'success' : 'danger'"
+              size="small"
+              effect="plain"
+            >
+              {{ app.online ? `算例 ${cases.list.length}` : '查看原因' }}
+            </el-tag>
+          </el-tooltip>
+          <el-button size="small" plain @click="reconnect">重新连接</el-button>
         </div>
       </el-header>
 

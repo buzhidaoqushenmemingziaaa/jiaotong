@@ -1,25 +1,25 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import Layout from '@/layout/index.vue'
 
-// 路由：八大功能模块 + 布局外壳
-// 占位页先统一渲染“开发中”，后续步骤逐步填充
+// 路由：各功能模块 + 布局外壳
+// 默认进求解页（主流程入口）。线路资料、参数说明、诊断、导出都是只读页，没有占位页了
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: Layout,
-    redirect: '/config',
+    redirect: '/solve',
     children: [
       {
         path: 'line',
         name: 'line',
         component: () => import('@/views/LineView.vue'),
-        meta: { title: '线路建模', icon: 'Share' },
+        meta: { title: '线路资料', icon: 'Share' },
       },
       {
         path: 'config',
         name: 'config',
         component: () => import('@/views/ConfigView.vue'),
-        meta: { title: '参数配置', icon: 'Setting' },
+        meta: { title: '参数说明', icon: 'Setting' },
       },
       {
         path: 'solve',
@@ -71,7 +71,7 @@ const routes: RouteRecordRaw[] = [
       },
     ],
   },
-  { path: '/:pathMatch(.*)*', redirect: '/config' },
+  { path: '/:pathMatch(.*)*', redirect: '/solve' },
 ]
 
 const router = createRouter({

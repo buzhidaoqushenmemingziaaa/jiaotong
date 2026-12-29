@@ -1,0 +1,22 @@
+{
+  "source": "给C_接口包_v5_20261110gai00/06_配套文件",
+  "synced_at": "2026-12-29T13:17:12.115Z",
+  "files": {
+    "line14.json": {
+      "case_id": "SZ14",
+      "sha256": "f2d4d6a40af41ab29755c9f359cc22157fdce30c2d246cfa338ae4b18d9ff005"
+    },
+    "line14_d48700.json": {
+      "case_id": "SZ14_d48700",
+      "sha256": "bda84535df001c14935c3431129a0b94769ee4b8b6ae78661e5423405340e77f"
+    },
+    "line18.json": {
+      "case_id": "SH18",
+      "sha256": "de2754df85d9d8a26036367bb59e217f62851aaee596479241ba57aadf3f1464"
+    },
+    "toyline.json": {
+      "case_id": "TOY6",
+      "sha256": "d5032eb8011a972100b3289fba23d4863a5e877f380e3f624623ba51df9121be"
+    }
+  }
+}
