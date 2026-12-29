@@ -1,0 +1,448 @@
+{
+ "groups": [
+  {
+   "id": "meta",
+   "title": "标识信息",
+   "fields": [
+    {
+     "key": "meta.case_id",
+     "label": "算例标识",
+     "type": "str",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "英文短名，如 SZ14"
+    },
+    {
+     "key": "meta.line_name",
+     "label": "线路中文名",
+     "type": "str",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "显示在报告与图题中"
+    },
+    {
+     "key": "meta.automation_level",
+     "label": "自动化等级",
+     "type": "str",
+     "unit": "",
+     "required": true,
+     "editable": false,
+     "doc": "必须为 GoA4"
+    }
+   ]
+  },
+  {
+   "id": "line",
+   "title": "接口一：线路参数",
+   "fields": [
+    {
+     "key": "line.stations",
+     "label": "车站列表",
+     "type": "list[str]",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "按运行方向排列"
+    },
+    {
+     "key": "line.section_length_km",
+     "label": "区间长度",
+     "type": "list[float]",
+     "unit": "km",
+     "required": true,
+     "editable": true,
+     "doc": "共 N−1 项"
+    },
+    {
+     "key": "line.section_speed_limit_kmh",
+     "label": "区间限速",
+     "type": "list[float]",
+     "unit": "km/h",
+     "required": true,
+     "editable": true,
+     "doc": "共 N−1 项"
+    },
+    {
+     "key": "line.dwell_time_s",
+     "label": "停站时间",
+     "type": "list[float]",
+     "unit": "s",
+     "required": true,
+     "editable": true,
+     "doc": "共 N 项"
+    },
+    {
+     "key": "line.run_time_min",
+     "label": "区间运行时分",
+     "type": "list[float]",
+     "unit": "min",
+     "required": true,
+     "editable": true,
+     "doc": "共 N−1 项"
+    },
+    {
+     "key": "line.total_length_km",
+     "label": "线路全长",
+     "type": "float",
+     "unit": "km",
+     "required": true,
+     "editable": false,
+     "doc": "由区间长度求和派生"
+    },
+    {
+     "key": "line.capacity_pax",
+     "label": "列车定员 C",
+     "type": "int",
+     "unit": "人/列",
+     "required": true,
+     "editable": true,
+     "doc": "站立密度 6 人/m² 对应值"
+    },
+    {
+     "key": "line.capacity_max_pax",
+     "label": "最大载客量",
+     "type": "int",
+     "unit": "人/列",
+     "required": true,
+     "editable": true,
+     "doc": "站立密度 9 人/m² 对应值"
+    },
+    {
+     "key": "line.min_headway_s",
+     "label": "最小追踪间隔",
+     "type": "dict",
+     "unit": "s",
+     "required": true,
+     "editable": true,
+     "doc": "含 shared/exclusive/shared_sections；区段号从 1 起"
+    }
+   ]
+  },
+  {
+   "id": "routing",
+   "title": "接口二：交路体系",
+   "fields": [
+    {
+     "key": "routings",
+     "label": "交路列表",
+     "type": "list",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "每个交路含 id/origin/terminus/周期"
+    },
+    {
+     "key": "turnbacks",
+     "label": "折返站列表",
+     "type": "list",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "含 station/min_time_s/capacity_tph"
+    }
+   ]
+  },
+  {
+   "id": "depot",
+   "title": "接口三：车场参数",
+   "fields": [
+    {
+     "key": "depots",
+     "label": "车场列表",
+     "type": "list",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "每个车场含 tau/u_max/fleet_size"
+    },
+    {
+     "key": "depots[].tau_min",
+     "label": "出库提前期",
+     "type": "float|null",
+     "unit": "min",
+     "required": false,
+     "editable": true,
+     "doc": "实测值；扫描时置 null"
+    },
+    {
+     "key": "depots[].tau_steps",
+     "label": "出库提前期步数",
+     "type": "int|null",
+     "unit": "步",
+     "required": false,
+     "editable": true,
+     "doc": "与 tau_min 二选一"
+    },
+    {
+     "key": "depots[].u_max_tph",
+     "label": "出段能力",
+     "type": "float",
+     "unit": "列/h",
+     "required": true,
+     "editable": true,
+     "doc": "须为 Δ 换算系数的整数倍"
+    },
+    {
+     "key": "depots[].fleet_size",
+     "label": "配属车底数",
+     "type": "int",
+     "unit": "组",
+     "required": true,
+     "editable": true,
+     "doc": "车队总量"
+    }
+   ]
+  },
+  {
+   "id": "scenario",
+   "title": "接口四：运营与场景",
+   "fields": [
+    {
+     "key": "scenario.decision_period_min",
+     "label": "决策周期 Δ",
+     "type": "float",
+     "unit": "min",
+     "required": true,
+     "editable": true,
+     "doc": "建议 15"
+    },
+    {
+     "key": "scenario.horizon_steps",
+     "label": "时段数 |T|",
+     "type": "int",
+     "unit": "步",
+     "required": true,
+     "editable": true,
+     "doc": "两峰各独立建模"
+    },
+    {
+     "key": "scenario.peaks",
+     "label": "峰列表",
+     "type": "list[str]",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "如 morning/evening"
+    },
+    {
+     "key": "scenario.min_routing_hold_steps",
+     "label": "最小保持步数",
+     "type": "int",
+     "unit": "步",
+     "required": true,
+     "editable": true,
+     "doc": "C9 稳定性"
+    },
+    {
+     "key": "scenario.min_fleet_per_routing",
+     "label": "交路最小车底数",
+     "type": "int",
+     "unit": "列",
+     "required": true,
+     "editable": true,
+     "doc": "经济性下限"
+    },
+    {
+     "key": "scenario.max_fleet_total",
+     "label": "车底数上界",
+     "type": "int",
+     "unit": "列",
+     "required": true,
+     "editable": true,
+     "doc": "通常等于配属总数"
+    },
+    {
+     "key": "scenario.fleet_step",
+     "label": "档位间隔 g",
+     "type": "int",
+     "unit": "列",
+     "required": true,
+     "editable": true,
+     "doc": "各交路车底数须为其整数倍"
+    },
+    {
+     "key": "scenario.forecast_error_mape",
+     "label": "预测误差强度 η",
+     "type": "float",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "误差带半宽"
+    },
+    {
+     "key": "scenario.weights",
+     "label": "成本权重",
+     "type": "dict",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "alpha/beta1/beta2/gamma/delta"
+    },
+    {
+     "key": "scenario.hold_cost",
+     "label": "单位待班成本",
+     "type": "float|null",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "必须为正有限数，null 报 E1004"
+    }
+   ]
+  },
+  {
+   "id": "demand",
+   "title": "需求数据",
+   "fields": [
+    {
+     "key": "demand.source",
+     "label": "数据来源",
+     "type": "str",
+     "unit": "",
+     "required": true,
+     "editable": true,
+     "doc": "inline/csv/synthetic"
+    },
+    {
+     "key": "demand.path",
+     "label": "CSV 路径",
+     "type": "str",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "source=csv 时必填"
+    },
+    {
+     "key": "demand.section_flow_peak_pax_per_h",
+     "label": "断面高峰客流",
+     "type": "dict",
+     "unit": "人/h",
+     "required": true,
+     "editable": true,
+     "doc": "每峰 N−1 项"
+    }
+   ]
+  },
+  {
+   "id": "experiment",
+   "title": "实验扫描设定",
+   "fields": [
+    {
+     "key": "experiment.tau_steps_scan",
+     "label": "τ 扫描点",
+     "type": "list[int]",
+     "unit": "步",
+     "required": false,
+     "editable": true,
+     "doc": "时滞对比实验"
+    },
+    {
+     "key": "experiment.umax_tph_scan",
+     "label": "u_max 扫描点",
+     "type": "list[float]",
+     "unit": "列/h",
+     "required": false,
+     "editable": true,
+     "doc": "出库能力实验"
+    },
+    {
+     "key": "experiment.mape_scan",
+     "label": "MAPE 扫描点",
+     "type": "list[float]",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "预测误差实验"
+    },
+    {
+     "key": "experiment.seeds",
+     "label": "随机种子",
+     "type": "list[int]",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "多 seed 取均值"
+    }
+   ]
+  },
+  {
+   "id": "extensions",
+   "title": "滚动与校准参数",
+   "fields": [
+    {
+     "key": "scenario.reprep_steps",
+     "label": "回段整备步数",
+     "type": "int",
+     "unit": "步",
+     "required": true,
+     "editable": true,
+     "doc": "回段后 1+reprep_steps 步进入待班"
+    },
+    {
+     "key": "scenario.b_init_total",
+     "label": "初始待班合计",
+     "type": "int",
+     "unit": "列",
+     "required": false,
+     "editable": true,
+     "doc": "应等于各车场初始待班之和"
+    },
+    {
+     "key": "scenario.n_maint",
+     "label": "检修不可用车底",
+     "type": "int",
+     "unit": "列",
+     "required": false,
+     "editable": true,
+     "doc": "从全队配属中扣除"
+    },
+    {
+     "key": "scenario.normalization",
+     "label": "固定归一化基准",
+     "type": "dict",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "wait/crowd/km/hold；所有实验使用同一组"
+    },
+    {
+     "key": "scenario.initial",
+     "label": "各峰初始状态",
+     "type": "dict",
+     "unit": "列",
+     "required": true,
+     "editable": true,
+     "doc": "fleet_per_routing/standby_per_depot；可给 online_per_depot"
+    },
+    {
+     "key": "demand.profile_params.temporal_shape",
+     "label": "按峰时间形状",
+     "type": "dict|list",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "每峰 horizon_steps 个非负系数"
+    },
+    {
+     "key": "demand.service_groups",
+     "label": "OD 服务组定义",
+     "type": "list",
+     "unit": "",
+     "required": false,
+     "editable": true,
+     "doc": "每组 id/routes；顺序对应 qg 各列"
+    },
+    {
+     "key": "demand.group_flow_pax_per_h",
+     "label": "真实服务组到达率",
+     "type": "dict",
+     "unit": "人/h",
+     "required": false,
+     "editable": true,
+     "doc": "每峰 T×G；未给时采用带警告的嵌套断面代理"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,181 @@
+{
+ "case": "SZ14",
+ "peak": "morning",
+ "tau_steps": 1,
+ "time_limit_s": 200.0,
+ "refs": {
+  "W": 73599.7365821193,
+  "C": 6343645.867580507,
+  "K": 12821.435752595282,
+  "H": 704
+ },
+ "caps_fixed": {
+  "G1": 222707.97243337773,
+  "G2": 1.05,
+  "B": 24.150000000000002
+ },
+ "base": {
+  "exact_w": 6156.296720764527,
+  "exact_k": 5105.016340630671,
+  "exact_g1": 218341.14944448796,
+  "exact_g2": 0.0,
+  "exact_b": 23.0,
+  "model_w": 6060.649802884159,
+  "peak_alloc": {
+   "r0": 25,
+   "r1": 7,
+   "r2": 2
+  },
+  "peak_step": 5
+ },
+ "left_end": {
+  "minimize": "W",
+  "exact_w": 4502.48641682692,
+  "exact_k": 6754.998544015427,
+  "peak_alloc": {
+   "r0": 35,
+   "r1": 0,
+   "r2": 0
+  },
+  "peak_step": 2
+ },
+ "right_end": {
+  "minimize": "K",
+  "exact_w": 7033.932553681864,
+  "exact_k": 4934.851664959166,
+  "peak_alloc": {
+   "r0": 25,
+   "r1": 7,
+   "r2": 2
+  },
+  "peak_step": 5
+ },
+ "front": [
+  {
+   "cap_w": 4502.5,
+   "exact_w": 4502.48641682692,
+   "exact_k": 6754.998544015427,
+   "exact_g1": 221369.73535504672,
+   "exact_g2": 0.0,
+   "exact_b": 24.0,
+   "model_w": 4502.486358088255,
+   "certified": true,
+   "rounds": 1,
+   "peak_alloc": {
+    "r0": 35,
+    "r1": 0,
+    "r2": 0
+   },
+   "peak_step": 2,
+   "seconds": 15.0,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 5135.3,
+   "exact_w": 5132.314360907015,
+   "exact_k": 5683.6622507259535,
+   "exact_g1": 221348.72196236835,
+   "exact_g2": 0.0,
+   "exact_b": 24.0,
+   "model_w": 5131.840925099069,
+   "certified": true,
+   "rounds": 3,
+   "peak_alloc": {
+    "r0": 35,
+    "r1": 0,
+    "r2": 0
+   },
+   "peak_step": 5,
+   "seconds": 534.8,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 5768.2,
+   "exact_w": 5767.007085660867,
+   "exact_k": 5287.492720480945,
+   "exact_g1": 222540.53919492516,
+   "exact_g2": 0.0,
+   "exact_b": 24.0,
+   "model_w": 5766.998018513475,
+   "certified": true,
+   "rounds": 3,
+   "peak_alloc": {
+    "r0": 28,
+    "r1": 5,
+    "r2": 2
+   },
+   "peak_step": 6,
+   "seconds": 690.6,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 6401.1,
+   "exact_w": 6400.326422737405,
+   "exact_k": 5009.176143838475,
+   "exact_g1": 222473.3213137255,
+   "exact_g2": 0.0,
+   "exact_b": 24.0,
+   "model_w": 6400.323248230881,
+   "certified": true,
+   "rounds": 3,
+   "peak_alloc": {
+    "r0": 25,
+    "r1": 7,
+    "r2": 2
+   },
+   "peak_step": 5,
+   "seconds": 487.1,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 7033.9,
+   "exact_w": 7033.769791174763,
+   "exact_k": 4935.685349169693,
+   "exact_g1": 222571.893175,
+   "exact_g2": 0.0,
+   "exact_b": 24.0,
+   "model_w": 7032.932257800358,
+   "certified": true,
+   "rounds": 2,
+   "peak_alloc": {
+    "r0": 25,
+    "r1": 7,
+    "r2": 2
+   },
+   "peak_step": 5,
+   "seconds": 347.5,
+   "status": "Optimal"
+  }
+ ],
+ "derived": {
+  "km_per_pax_hour": [
+   0.11601793993056751,
+   1.7009983494051377
+  ],
+  "km_per_pax_hour_by_interval": [
+   1.701,
+   0.6242,
+   0.4395,
+   0.116
+  ],
+  "implied_wait_value_yuan_per_pax_h": [
+   32.74490336600338,
+   480.0897741361061
+  ],
+  "cost_conversion_yuan_per_pax_h": [
+   32.74490336600338,
+   480.0897741361061
+  ],
+  "yuan_per_train_km": 282.24,
+  "yuan_per_car_km": 35.28,
+  "cars_per_train_used": 8.0,
+  "cost_note": "情景成本折算：行业平均每车公里运营成本×编组，非边际现金成本，35.28 的年份口径待核验（2024 协会年报为 33.42）。",
+  "endpoint": {
+   "d_wait": -2531.283374347843,
+   "d_km": 1819.313194845734,
+   "wait_pct": -35.98757777833207,
+   "km_pct": 36.860396604329495
+  }
+ },
+ "note": "所有数值来自 rolling.evaluate_plan()（整数决策精确复算）；cap_w 单位人·h；certified=True 表示精确 W ≤ cap。模型内 W 因 1/F 切线松弛系统性偏低约 1.5%，仅作诊断，不得作为结论引用。左端=只压等待，右端=只省车公里。"
+}

@@ -1,0 +1,36 @@
+[1/4] 启动服务 :8096
+  ✓ health  engine=available cases=4
+[2/4] 元数据端点
+  ✓ cases  ['SZ14', 'SZ14_d48700', 'SH18', 'TOY6']
+  ✓ describe_config  8 组 / 44 字段
+  ✓ describe_errors  17 个错误码
+  ✓ 冷启动首次 compare 基准有效  
+  ✓ 连续 compare 同口径  
+  ✓ 拒绝未支持输入 solve{'case': 'TOY6', 'cbd_scale': 0.3}  
+  ✓ 拒绝未支持输入 sweep{'case': 'TOY6', 'param': 'cbd_scale', 'values': [0.3]}  
+  ✓ 拒绝未支持输入 compare{'case': 'TOY6', 'eps': {'W': 1}}  
+  ✓ 拒绝未支持输入 sweep{'case': 'TOY6', 'param': 'mape', 'values': [0.2], 'mode': 'eps'}  
+  ✓ 拒绝未支持输入 solve{'case': 'TOY6', 'forecast_error_mape': 0.6}  
+[3/4] 求解流程（TOY6 早高峰）
+  ✓ solve 受理  task=0502b5277884
+  ✓ task 完成  status=done progress=100 0.5s 日志6条
+  ✓ solve 返回实测 MAPE  
+  ✓ result 契约字段  objective=0.49785 峰值在线=10
+  ✓ 统一结算生效  engine_objective=0.1845503167520186 → objective=0.49785
+[4/4] 对比 / 敏感性 / 错误路径
+  ✓ compare  [('全部交路', 0.53327), ('仅全线', 0.47384)]
+  ✓ compare 百分比可由展示值复算  展示值复算 -11.1435% vs 接口 -11.1435%
+  ✓ sweep 返回实测 MAPE  
+  ✓ sweep  [(0.05, 0.53327), (0.2, 0.49785)]
+  ✓ 错误码 E4001  400 {'code': 'E4001', 'message': "param 必须是 ['mape', 'tau_steps', 'umax_tph', 'alpha'] 之一"}
+[4b/4] ε 模式（v3.2 接通）
+  ✓ eps 受理  {'task_id': '8b6d486f19b1', 'status': 'queued', 'mode': 'eps'}
+  ✓ eps 求解完成  status=done None
+  ✓ eps 认证字段  certified=True exact_w=15519.999999999998 cap=1000000.0 rounds=0
+  ✓ eps 上限成立  15519.999999999998 ≤ 1000000.0
+  ✓ eps 结果可结算  objective=0.8066864494375832
+  ✓ eps 上限不可行时如实失败  E3001 ε 模式未得最优解：Infeasible；请放宽上限或加大 time_limit
+  ✓ 未知任务 404  {'code': 'E4004', 'message': '任务 notexist 不存在'}
+
+==================================================================
+  28/28 通过　全部通过 ✓

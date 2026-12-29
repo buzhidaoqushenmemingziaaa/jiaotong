@@ -1,0 +1,134 @@
+{
+ "case": "line14",
+ "source": "_common_refs_line14_v2_20261108gai00.json",
+ "generator": "b_side_audit_gai00.py v2（2026-11-09 修正版）",
+ "corrections_vs_v1": [
+  "适配前先做原始校验，不再 [int(v)] 截断（25.9/0.9 会被拒）",
+  "初始在线归属改用 B 的 initial_allocation()（D1=4/D2=2，来源 proportional_largest_remainder），不再 zip(dids,rids)",
+  "检查分类拆细：C4/C14 归可行性（C4 由重建保证，失败只可能来自上限）；C10 cap 归可行性；C9 exact indicator/C10 flow/C11/cost 等归自洽性",
+  "wait 成本与目标一致性因 wait_raw=None 而跳过，记为未检查而非通过"
+ ],
+ "representations": {
+  "rebuilt": [
+   "a_total",
+   "z",
+   "F",
+   "q_hat",
+   "q_true",
+   "g1",
+   "g2",
+   "cost_terms"
+  ],
+  "skipped_checks": [
+   "cost wait（wait_raw=None 时跳过）",
+   "objective consistency（同上）",
+   "solver objective consistency（同上）"
+  ]
+ },
+ "sides": {
+  "A": {
+   "pass": true,
+   "meta": {
+    "initial_online_per_depot": {
+     "D1": 4,
+     "D2": 2
+    },
+    "initial_allocation_source": "proportional_largest_remainder",
+    "rebuilt_fields": [
+     "a_total",
+     "z",
+     "F",
+     "q_hat",
+     "q_true",
+     "g1",
+     "g2",
+     "cost_terms"
+    ],
+    "skipped_checks": [
+     "cost wait（wait_raw=None 时跳过）",
+     "objective consistency（同上）",
+     "solver objective consistency（同上）"
+    ]
+   },
+   "failures": {
+    "input": [],
+    "feasibility": [],
+    "tautology": [],
+    "other": []
+   },
+   "note": "自洽性检查由重建字段参与，不构成独立核验；wait 成本与目标一致性已屏蔽，计为未检查而非通过。"
+  },
+  "B": {
+   "pass": true,
+   "meta": {
+    "initial_online_per_depot": {
+     "D1": 4,
+     "D2": 2
+    },
+    "initial_allocation_source": "proportional_largest_remainder",
+    "rebuilt_fields": [
+     "a_total",
+     "z",
+     "F",
+     "q_hat",
+     "q_true",
+     "g1",
+     "g2",
+     "cost_terms"
+    ],
+    "skipped_checks": [
+     "cost wait（wait_raw=None 时跳过）",
+     "objective consistency（同上）",
+     "solver objective consistency（同上）"
+    ]
+   },
+   "failures": {
+    "input": [],
+    "feasibility": [],
+    "tautology": [],
+    "other": []
+   },
+   "note": "自洽性检查由重建字段参与，不构成独立核验；wait 成本与目标一致性已屏蔽，计为未检查而非通过。"
+  }
+ },
+ "objective_consistency": {
+  "A": {
+   "internal": 0.09696964220528866,
+   "exact": 0.09743943766758578,
+   "rel_pct": -0.4821409826889923,
+   "judgement": "近似误差，不作判据"
+  },
+  "B": {
+   "internal": 0.09719954941619549,
+   "exact": 0.09719954922639407,
+   "rel_pct": 1.9526986090754522e-07,
+   "judgement": "一致"
+  }
+ },
+ "coverage_diff": {
+  "only_A": [
+   "r0on（r0 全程开行）",
+   "C8b 单步回段上限 Σs ≤ a{t−1}",
+   "C1C2 档位集合成员性",
+   "C13 变量域",
+   "C12 初始库存分解"
+  ],
+  "only_B": [
+   "C9 首步按初始开行状态比较",
+   "C10 最小间隔口径（共享/独占段）",
+   "fleet conservation（含 dormant ≥ 0）",
+   "C8 配额按 fleet−b0−initial_online 计算"
+  ],
+  "both": [
+   "C5",
+   "C6",
+   "C7",
+   "C8",
+   "C10",
+   "C14",
+   "C15",
+   "C2/C3",
+   "无同步加收"
+  ]
+ }
+}

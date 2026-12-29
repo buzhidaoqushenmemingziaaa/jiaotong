@@ -1,0 +1,95 @@
+{
+  "kind": "constructed_ui_fixtures_not_solver_evidence",
+  "cases": [
+    {
+      "name": "ordinary_optimal",
+      "task": {
+        "status": "done"
+      },
+      "result": {
+        "status": "optimal",
+        "solver": {
+          "status": "optimal"
+        }
+      },
+      "expected": "内部模型达到最优判据"
+    },
+    {
+      "name": "timeout_without_candidate",
+      "task": {
+        "status": "done"
+      },
+      "result": {
+        "status": "timeout",
+        "solver": {
+          "status": "TimeLimit",
+          "proven": false
+        }
+      },
+      "expected": "未完成或候选待核验"
+    },
+    {
+      "name": "timeout_with_verified_candidate",
+      "task": {
+        "status": "done"
+      },
+      "result": {
+        "status": "timeout",
+        "solver": {
+          "status": "TimeLimit"
+        }
+      },
+      "additional_verified_evidence": {
+        "candidate_complete": true,
+        "feasibility_pass": true
+      },
+      "expected": "有可行候选、未证最优"
+    },
+    {
+      "name": "ambiguous_E3001",
+      "task": {
+        "status": "failed",
+        "error": {
+          "code": "E3001",
+          "message": "ε 模式未取得目标值：Not Solved"
+        }
+      },
+      "expected": "未取得可用方案，不得宣称不可行"
+    },
+    {
+      "name": "proven_infeasible",
+      "task": {
+        "status": "failed",
+        "error": {
+          "code": "E3001",
+          "message": "求解状态 Infeasible，已证明不可行"
+        }
+      },
+      "expected": "已证明不可行（依据明确求解证据）"
+    },
+    {
+      "name": "eps_uncertified",
+      "task": {
+        "status": "done"
+      },
+      "result": {
+        "status": "eps_violated",
+        "eps_check": {
+          "certified": false
+        }
+      },
+      "expected": "未通过 ε 认证"
+    },
+    {
+      "name": "unsupported_parameter",
+      "http_status": 400,
+      "body": {
+        "error": {
+          "code": "E4001",
+          "message": "不支持的参数"
+        }
+      },
+      "expected": "参数不支持"
+    }
+  ]
+}

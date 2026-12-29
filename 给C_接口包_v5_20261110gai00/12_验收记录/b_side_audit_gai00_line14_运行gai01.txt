@@ -1,0 +1,11 @@
+指纹与共享客流哈希一致（q 4db94ee02a07…）
+
+=== A：pass=True｜输入 0 / 可行性 0 / 自洽 0 项失败
+    初始在线归属 {'D1': 4, 'D2': 2}（来源 proportional_largest_remainder）
+=== B：pass=True｜输入 0 / 可行性 0 / 自洽 0 项失败
+    初始在线归属 {'D1': 4, 'D2': 2}（来源 proportional_largest_remainder）
+A 目标：内部 0.09696964220528866 / 精确 0.09743943766758578 → 近似误差，不作判据
+B 目标：内部 0.09719954941619549 / 精确 0.09719954922639407 → 一致
+
+已写出 C:\Users\wangp\Documents\Codex\2026-10-17\ni\交付包独立验收_20261110gai01\12_验收记录\_b_side_audit_line14_20261109gai01.json
+

@@ -1,0 +1,110 @@
+[
+  {
+    "check": "constraint_audit_gai00.py line14",
+    "exit": 0
+  },
+  {
+    "check": "b_side_audit_gai00.py line14",
+    "exit": 0
+  },
+  {
+    "check": "constraint_audit_gai00.py line18",
+    "exit": 0
+  },
+  {
+    "check": "b_side_audit_gai00.py line18",
+    "exit": 0
+  },
+  {
+    "check": "constraint_audit_gai00.py line14_d48700",
+    "exit": 0
+  },
+  {
+    "check": "b_side_audit_gai00.py line14_d48700",
+    "exit": 0
+  },
+  {
+    "check": "four configurations",
+    "exit": 0
+  },
+  {
+    "check": "module run_v11",
+    "path": "C:\\Users\\wangp\\Documents\\Codex\\2026-10-17\\ni\\交付包独立验收_20261110gai01\\05_结算器\\run_v11.py",
+    "inside_package": true
+  },
+  {
+    "check": "module rolling",
+    "path": "C:\\Users\\wangp\\Documents\\Codex\\2026-10-17\\ni\\交付包独立验收_20261110gai01\\05_结算器\\rolling.py",
+    "inside_package": true
+  },
+  {
+    "check": "module run_case",
+    "path": "C:\\Users\\wangp\\Documents\\Codex\\2026-10-17\\ni\\交付包独立验收_20261110gai01\\05_B引擎\\rail_engine_v1.8_交付版\\run_case.py",
+    "inside_package": true
+  },
+  {
+    "check": "module engine.model_core",
+    "path": "C:\\Users\\wangp\\Documents\\Codex\\2026-10-17\\ni\\交付包独立验收_20261110gai01\\05_B引擎\\rail_engine_v1.8_交付版\\engine\\model_core.py",
+    "inside_package": true
+  },
+  {
+    "check": "config identity line14",
+    "pass": true
+  },
+  {
+    "check": "config identity line18",
+    "pass": true
+  },
+  {
+    "check": "config identity line14_d48700",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line14_20261109gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line14_20261109gai01.json B",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line14_d48700_20261109gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line14_d48700_20261109gai01.json B",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line18_20261109gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_b_side_audit_line18_20261109gai01.json B",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line14_A_B_v2_20261108gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line14_A_B_v2_20261108gai01.json B",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line14_d48700_A_B_v2_20261108gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line14_d48700_A_B_v2_20261108gai01.json B",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line18_A_B_v2_20261108gai01.json A",
+    "pass": true
+  },
+  {
+    "check": "_constraint_audit_line18_A_B_v2_20261108gai01.json B",
+    "pass": true
+  }
+]

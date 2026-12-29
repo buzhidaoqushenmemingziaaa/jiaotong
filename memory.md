@@ -1,229 +1,218 @@
-# 项目记忆（C 角色 · 前端开发）
+# 项目记忆 / 交接文档（C 角色 · 前端开发）
 
-> 作用：给后续会话快速恢复上下文。看这一份就能开工。
-> 更新日期：2026-10-16
+> 作用：给后续会话或接手的人恢复上下文。**看这一份就能开工，也能随时交接。**
+> 更新日期：2026-12-29
+> **维护规则**：每推进一段工作，更新 §3 当前状态、§6 等 B 回复、§8 待办，并在 §11 加一条更新记录。改本文件前先重新读一遍，避免多方同时编辑互相覆盖。
+> **依据优先级**：`给C_接口包_v5_20261110gai00/` 里 `04_后端服务/api_server.py` 的实际行为和 `10_前端示例/*.json` > `11_页面取数表.md` > 其它文档。根目录的 v2 旧文档和 Mock 只作历史参考。本文件 v2 时代的旧版在 git 历史里：`git show 88d1f8d:memory.md`。
 
----
+## 1 项目与分工
 
-## 1 我是谁 / 边界
+- **项目**：城轨列车上线数量与交路滚动决策系统（竞赛项目）。输入一条线路和高峰时段，输出各时段各交路开多少列车，并做可视化、方案对比和敏感性分析。
+- **分工**（据系统设计稿）：A 建模与参考结算器；B 引擎 `run_case.py`、`engine/` 和 HTTP 后端；**C（本角色）前端 `ui/`**；D 数据与预测；E 写作。
+- **C 的边界**：不建模型，不写校验逻辑，不手抄字段，不自编业务文案。界面只按接口返回渲染。
+- **沟通路径**：B 的交付包由负责人转交；C 的问题清单直接和B交流。
 
-- **角色**：C（系统与产品），写界面 + 与 B 对接。
-- **并行开发**：B 写 `engine/` + `run_case.py`；我写 `ui/`（Web 版 = Vue3 前端 + FastAPI 后端壳）。
-- **唯一对接点**：`run_case.py` 的三个函数 + 一份《接口契约》。改字段必须双方签字。
-- **铁律**：① 引擎不依赖界面；② 界面不建模型；③ 结果靠返回值传递。
+## 2 目录地图
 
-## 2 不可修改（只读 / 调用）
+| 路径                                                                                     | 作用                                                                            |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `给C_接口包_v5_20261110gai00/`                                                             | **唯一依据**。B 的真实后端、引擎、4 个算例、示例和文档。内容为 gai05（已按 `SHA256清单gai05.json` 核对 136/136） |
+| `…/04_后端服务/api_server.py`                                                              | 真实后端。Python 标准库 HTTP 服务，默认端口 8017                                             |
+| `…/04_后端服务/api_selftest.py`                                                            | 接口自测 28 项                                                                     |
+| `…/05_B引擎/rail_engine_v1.8_交付版/`                                                       | B 引擎：`run_case.py`、`engine/`、`requirements.txt`                               |
+| `…/05_结算器/`                                                                            | A 的参考结算和 ε 求解（`run_v11.py`）                                                   |
+| `…/06_配套文件/*.json`                                                                     | 4 个算例的完整配置（线路、交路、车场、需求）                                                       |
+| `…/10_前端示例/`                                                                           | 真实响应示例。`状态展示示例gai01.json` 是构造的测试数据，不是求解结果                                     |
+| `…/11_页面取数表.md`                                                                        | 页面取数与状态规则，末尾「v5 增补」最新                                                         |
+| `…/12_验收记录/`                                                                           | B 的验收与自测记录                                                                    |
+| `ui/`                                                                                  | C 的前端。Vue3 + Vite + Element Plus + ECharts + Pinia                            |
+| `给B_前端对接问题清单_20261229.md`                                                              | 给 B 的 9 个问题 + 4 条待确认                                                          |
+| `00_先读C.md`、`修订说明_v2.md`、`C核对反馈_处理报告.md`、`01_数据契约/`、`02_设计文档/`、`04_Mock后端/`、`05_配套文件/` | v2 时代（2026-10）的旧文件，**不再作为依据**。跑通真实后端后再删                                       |
+| `03_可视化算法/viz_rail.py`                                                                 | 运行图还原算法参考，和 v5 包里那份完全相同                                                       |
+| `C工期估算.md`                                                                             | 2026-10 的工期估算，按 Mock 时代估的，只能参考                                                |
 
-- `01_数据契约/`（结果 schema + 真实示例 + 表单/错误定义）
-- `03_可视化算法/viz_rail.py`
-- `04_Mock后端/`
-- `00_先读C.md`、`C工期估算.md`
-- 严格遵守《数据契约》《设计文档》开发。
+## 3 当前状态（每次更新）
 
-## 3 技术栈
+**一句话**（2026-12-29）：真实后端已到货且完整。前端仍是 10 月按 v2 Mock 写的版本，**尚未开始适配**。方向和问题清单已定，下一步是搭环境、重写接口层。
 
-- 前端：Vue3 + Vite + Element Plus + ECharts
-- 后端：FastAPI（与 engine 同语言，零阻抗，原样复用 `run_case.py`）
-- 部署：单进程（uvicorn + vite build 由 FastAPI StaticFiles 托管），**禁用微服务/K8s/Celery+Redis**
-- 异步：BackgroundTasks + SQLite 任务表 + 前端轮询（**不用回调，用轮询**）
+**git**：工作分支 `dev-v5`，从 main 的 `88d1f8d` 拉出。基线提交已纳入 v5 包、B 清单和本文件。main 仍停在 v2 版前端，适配做完再推进。有远程 origin（GitHub），基线提交没有推送。
 
-## 4 八大功能模块
+**环境**（2026-12-29 实测）：
 
-1. 线路建模（表单/Excel 导入）
-2. 参数配置（**schema 驱动表单，禁止手抄字段**）
-3. 方案求解（异步任务 + 进度 + 日志）
-4. 运行可视化（动画 / 时空图 / 满载率热力 / 客流 vs 运力）
-5. 方案对比
-6. 敏感性分析（τ / 配属 / 需求倍数 / cbd_scale / 权重扫描）
-7. 报告导出（docx/pdf）
-8. 诊断与帮助（瓶颈定位）
+- 默认 `python` 是 3.14。引擎要求 3.13，`py -3.13` 已装（3.13.15）。
+- **没有虚拟环境，引擎依赖一个都没装**（pulp、numpy、matplotlib 在 3.13 和 3.14 里都缺）。真实后端还没在本机跑过。
+- 依赖以引擎的 `requirements.txt` 为准：`pulp==3.3.0`、numpy、matplotlib。旧记录里“PuLP 钉 3.3.2”是 v2 时代 A 原型的环境，不再适用。
+- Node v24.19.0，npm 11.17.0，`ui/node_modules` 已安装。
 
-## 5 Mock 后端（现在就能用）
+**模块状态**：
 
-- 启动：`python 04_Mock后端/mock_server.py --delay 4` → http://127.0.0.1:8800
-- 已带 CORS，Vite :5173 可直接跨域调用。
-- `--delay 4` 故意慢，逼前端按"慢操作"设计；B 引擎就位后只换 baseURL，**前端代码不改一行**（硬验收标准）。
+| 模块                                                                  | 现状                                            | 下一步             |
+| ------------------------------------------------------------------- | --------------------------------------------- | --------------- |
+| 工程骨架、路由、布局                                                          | 可用，与契约无关                                      | 不用动             |
+| 接口层 `api/index.ts`、`api/client.ts`                                  | 按 v2 写，端点几乎全对不上                               | 重写              |
+| 求解 `stores/solve.ts`、`views/SolveView.vue`                          | 按 v2 写。结果的取法、进度、日志、失败信息都变了                    | 重写；加调参面板、ε、预测误差 |
+| 结果总览 `views/ResultsView.vue`                                        | 按 v2 写。KPI 来源和量纲都变了                           | 重写              |
+| 参数配置 `views/ConfigView.vue`、`stores/config.ts`、`components/config/` | 按 v2 写的可编辑表单                                  | 改成只读的参数说明页      |
+| 可视化 `views/VisualizeView.vue`、`components/visualize/`               | 时空图、列车动画可用；客流 vs 运力、满载率热力只有骨架。硬编码的线路数据和真实配置不符 | 接入真实配置，补库存图     |
+| 测试运行 `views/TestView.vue`                                           | 4 项自检，其中 2 项的端点已不存在                           | 改端点             |
+| 方案对比、敏感性、导出、诊断、线路建模                                                 | 占位页                                           | 未开始             |
+| 一键启动脚本                                                              | 没有                                            | 演示前做            |
 
-### 8 个端点
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| GET | `/api/health` | 自检 |
-| GET | `/api/cases` | 算例列表 |
-| GET | `/api/meta/schema` | 表单字段定义（动态生成表单） |
-| GET | `/api/meta/errors` | 错误码 → 中文 |
-| POST | `/api/solve` | 建任务 → `{task_id}` |
-| GET | `/api/task/{id}` | 进度/结果摘要/时序 |
-| GET | `/api/task/{id}/series` | 时序明细 |
-| POST | `/api/compare` | 方案对比 |
-| POST | `/api/sweep` | 敏感性扫描 |
-| POST | `/api/config/validate` | 配置校验 |
-| GET | `/api/export/{id}.json` | 导出 |
+## 4 真实后端速查
 
-## 6 results 顶层字段（results dict）
+**启动**（按包内 `06_配套文件/环境说明.md` 整理，**尚未在本机跑通**）：
 
-`status` · `case_id` · `peak` · `validate` · `summary` · `timeseries` · `cost_terms` · `solver` · `messages` · `params_used`
+```powershell
+# ① 项目根目录：建虚拟环境并装引擎依赖，只需一次
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r "给C_接口包_v5_20261110gai00/05_B引擎/rail_engine_v1.8_交付版/requirements.txt"
 
-### 6.1 summary（KPI 卡）
-`objective` · `cost_wait`(人·h) · `cost_crowd`(人/h) · `cost_km`(列·km) · `cost_hold`(列·步) · `total_wakeups` · `max_standby` · `structure_changes` · `solve_time_s`
+# ② 启动后端。服务按自身文件位置找引擎和算例，在哪个目录执行都行
+.\.venv\Scripts\python.exe -X utf8 "给C_接口包_v5_20261110gai00/04_后端服务/api_server.py" --port 8017
 
-### 6.2 timeseries（长度均 = horizon_steps=16）
-`t` · `a{rid}` · `a_total` · `x{did}` · `u{did}` · `b{did}` · `s{did}` · `w{rid}` · `z` · `F{"m"}` · `g1{"m"}` · `g2{"m"}` · `q_hat{"m"}` · `q_true{"m"}`
-
-### 6.3 ★ 三个索引坑（已踩过）
-1. **`t` 从 1 开始**：`timeseries.a[rid][t-1]` 才是第 t 步
-2. **区段键是字符串**：`F`/`g1`/`g2`/`q_hat` 键 = `"1".."17"`（JSON 不许数字键），区段从 1 起
-3. **`s` 是按车场字典**（与 x/u/b 一致），不是列表
-
-### 6.4 单位（最易错）
-- `q_hat`：人/h（非人/步）
-- `F`：列/h
-- `g1`/`g2`：人/h
-- `wait_raw`：人·h；`km_raw`：列·km；`hold_raw`：列·步
-- `cost_terms` 各项量纲不同，**不可直接比大小**；`objective` 是归一加权和，跨方案才可比。
-
-### 6.5 时刻换算
-Δ=15min，起点 06:00：`t=1 → "06:00"`，`t=16 → "09:45"`。
-`timeLabel(t) = pad2(floor((t-1)*15+360)/60) + ':' + pad2((t-1)*15 % 60)`
-
-## 7 表单 schema 形状
-
-`GET /api/meta/schema` → `describe_config()` 返回：
-```json
-{ "groups": [ { "id": "...", "title": "...", "fields": [
-  { "key": "line.stations", "label": "...", "type": "list[str]",
-    "unit":"", "required": true, "editable": true/false, "doc": "..." } ] } ] }
+# ③ 自测：另开终端，进入 给C_接口包_v5_20261110gai00/04_后端服务，用同一个解释器，应为 28/28
+python -X utf8 api_selftest.py --port 8021
 ```
-- `editable:false` 渲染为只读（如线路全长、ρ2，由引擎派生）
-- C 只做查表渲染，**不许自己写校验逻辑、不许编中文文案**
 
-## 8 错误码（C 只查表渲染）
-- `E_CONFIG_MISSING`：配置缺少必填字段
-- `E_INFEASIBLE`：约束冲突，无可行解
-- `E_TIMEOUT`：求解超时
-- 完整码见 `01_数据契约/示例_describe_errors.json`
+- 后端自带 CORS，默认只监听本机。开发时把 `ui/.env.development` 的代理目标从 8800 改成 `http://127.0.0.1:8017`。
+- `04_后端服务/` 里的 `align_*.py` 是研究脚本，会改写研究输出，前端不要执行。
+- 任务存在内存里，后端重启就丢。
 
-## 9 可视化算法坑（★最难一项）
+**端点**：
 
-`03_可视化算法/viz_rail.py` 提供 `route_profile()` / `reconstruct()` / `train_positions()` 三个函数：从聚合解（`a[t][r]` + 交路周期 T）还原逐列车轨迹。
+| 端点                         | 说明                                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`          | `ok`、`engine`、`cases`（**数字**）、`tasks`、`version`                                                               |
+| `GET /api/cases`           | `cases[]`，每项有 `case_id`、`name`、`file`、`peaks[]`、`stations`、`length_km`、`fleet`、`routings`。**只有计数，没有配置内容**     |
+| `GET /api/describe_config` | `groups[]`，共 8 组 44 字段。字段只有 `key`、`label`、`type`、`unit`、`required`、`editable`、`doc`，**没有 default 和 enum**     |
+| `GET /api/describe_errors` | `{errors: {码: 文案}}`，17 个码。**文案与实际用法不一致**，见 B 清单第 3 项                                                          |
+| `POST /api/solve`          | 异步，返回 `{task_id, status: "queued"}`                                                                           |
+| `GET /api/task/{id}`       | 只有任务状态：`status`、`progress`（**0 到 100**）、`stage`、`logs`（**元素是 `{t, msg}` 对象**）、`error{code, message}`。**不带结果** |
+| `GET /api/result/{id}`     | 完整结果。任务没完成时返回 E4005                                                                                           |
+| `POST /api/compare`        | 同步执行，耗时长                                                                                                      |
+| `POST /api/sweep`          | 同步执行，耗时长                                                                                                      |
 
-**最大坑**：不能让每趟车无限循环（`ph % T`），否则在途车数虚高（A 第一版踩过）。每趟车跑完一个往返 `[t_d, t_d+T]` 后交给下一趟。
+已不存在的端点：`/api/meta/*`、`/api/task/{id}/series`、`/api/config/validate`、`/api/export/*`。出错一律是 HTTP 400、404 或 500，响应体为 `{error: {code, message}}`。
 
-**归属**：算法建议放 B 的 `engine/viz.py`，C 只渲染。否则论文图与系统图对不上。**联调时必须问清 B**。
+**算例**（`case` 填 `case_id`；高峰是独立参数 `peak`）：
 
-## 10 风险与里程碑
+| case_id       | 说明                                      | 站数  | peaks           | 时段数 |
+| ------------- | --------------------------------------- | --- | --------------- | --- |
+| `SZ14`        | 深圳地铁 14 号线                              | 18  | morning、evening | 16  |
+| `SZ14_d48700` | SZ14 的低需求变体，早高峰断面客流 48700（SZ14 为 57500） | 18  | morning、evening | 16  |
+| `SH18`        | 上海地铁 18 号线                              | 32  | morning、evening | 16  |
+| `TOY6`        | 6 站测试线。没有高峰定义，不能调高峰断面客流；权重键是 `beta`     | 6   | morning         | 8   |
 
-### 工期
-- MVP ≈ 24 人日 / 完整版 ≈ 40 人日
-- M1 骨架(3) → M2 主流程(6, 可演示) → M3 可视化(6) → M4 对比扫描(5) → M5 收尾(4)
-- 时间紧时优先保 M1–M3（≈15 人日），砍 M4
-- 可省 8–12 人日：现成 admin 模板 / JSON Schema 驱动表单 / ECharts 现成类型 / Mock 开发 / D 在 W6 后支援
+**solve 请求**：`{case, peak, time_limit_s, tau_steps, weights, peak_section_flow_target, forecast_error_mape, forecast_error_seed}`，ε 模式另加 `mode`、`eps`、`minimize`。
 
-### 三大风险
-1. **列车运行动画**（3 人日，演示门面）：ECharts 无现成类型，要自绘；用静态时空图保底
-2. **联调**（4 人日，常翻倍）：字段/索引对不上；对策——接 Mock 开发，疑问当场问 A
-3. **C 单人**：D 在 W6 后转支援前端
+- **每次都显式传 `tau_steps: 1`**。四个算例配置里它都是 null，不传就按 τ=0 求解。
+- `cbd_scale` 会被 E4001 拒绝。**其它不认识的键被静默忽略**，所以只发上面列出的参数。
+- `config` 是整体替换算例配置，不用。
+- `time_limit_s` 按单个子问题计。带预测误差时会解 2 次，ε 最多解 5 次，实际耗时可能远大于它。
+- `forecast_error_mape` 取 0 到 0.5。
 
-## 11 验收硬标准（前端做完了）
+**结果字段**（以 `10_前端示例/示例结果_*.json` 为准）：
 
-- [ ] Mock 能跑通：选算例 → 配置 → 求解 → 看动画 → 对比 → 导出
-- [ ] baseURL 从 mock 换真后端，**前端代码不改一行**
-- [ ] 表单由 `describe_config()` 动态生成，无手抄字段
-- [ ] 错误提示来自 `describe_errors()`，无自编中文
-- [ ] 动画在线车底数与 `timeseries.a_total` 一致
+- **KPI 的权威来源是 `reference_settlement`**：`objective`、`wait`、`crowd1`、`crowd2`、`km`、`hold`、`peak_alloc`、`peak_online`、`refs`。`summary.objective` 与它同口径。`summary.engine_objective` 只作诊断。
+- **量纲坑**：`summary.cost_wait` 等于 `wait_raw × 60`，单位是人·min；`summary.cost_crowd` 是速率，也没拆成两项。**不要用 `summary.cost_*` 做卡片。**
+- `cost_terms`：`wait_raw`、`crowd1_raw`、`crowd2_raw`、`km_raw`、`hold_raw`，是引擎口径。
+- 状态：`status` 取 optimal、timeout、eps_violated；`status_detail.class` 取 `optimal_proven`、`feasible_unproven`、`eps_certified`、`eps_violated`。失败的任务没有结果，只有 `error`。`status_detail` 和 `inventory` 是可选字段，可能缺失。
+- `inventory.{P, E, b}[车场][t]` 是已重建好的库存序列，可直接画。`timeseries` 里的 `x`、`u`、`s` 是每步操作量，不是库存。
+- `timeseries` 主要字段：`t`（1 到 H）、`a` 和 `w`（按交路）、`x`、`u`、`b`、`s`（按车场）、`a_total`、`z`、`F`、`g1`、`g2`、`q_hat`、`q_true`（按区段）、`qg_hat`、`qg_true`（按服务组）。区段键是字符串 `"1"` 到 `"M"`；下标等于 t−1；步长读配置的 `decision_period_min`，四份都是 15。
+- `solver` 主要字段：`name`、`status`、`gap`、`objective`、`lower_bound`、`variables`、`constraints`、`runtime_s`。普通模式没有 `proven`。
+- `validate`：`{pass, items[{code, name, pass, detail}]}`。`messages` 是字符串数组，`W_` 开头的是口径警告。
+- **接口数字和论文数字不是同一口径**，页面上不能混排。论文三算例表读 `09_研究附件` 的静态总表。
 
-## 12 与 B 联调必问 4 件事
+**状态怎么显示**：`queued`、`running` 显示计算中；`failed` 显示 `error.code` 和 `error.message`；成功结果按 `status_detail.class` 显示，文案见页面取数表。字段缺失显示“未提供”，不要补零。
 
-1. `progress_cb` 的确切签名（若用回调）——**建议用轮询，不用回调**
-2. 能否并发求解？CBC 单线程，要不要排队？——按单任务队列设计
-3. 不可行/超时时 `status` 是啥？`timeseries` 还有没有？——按 `{status:"failed", messages:[...]}` 处理
-4. `engine/viz.py` 归谁？图表算法两边必须一致
+**compare**（同步）：请求 `{case, peak, time_limit_s, variants[{variant_id, name, routings}]}`。响应 `rows[]` 每行有 `objective`、`wait_raw` 到 `hold_raw`、`peak_online`、`peak_alloc`、`relative_pct`，百分比以第一行为零点。
 
-## 13 关键路径 / 文件
+**sweep**（同步）：请求 `{case, peak, param, values[], time_limit_s}`。`param` 只支持 `mape`、`tau_steps`、`umax_tph`、`alpha`。响应 `points[]` 每点有 `x`、`objective`、`cost_km`、`cost_wait`、`peak_online`、`forecast`、`regret`，单点失败时是 `{x, error}`。
 
-| 路径 | 用途 |
-|---|---|
-| `00_先读C.md` | C 角色开工指南（必读） |
-| `C工期估算.md` | 工期/风险/里程碑 |
-| `02_设计文档/系统设计稿.md` | 系统架构、接口清单、分工排期 |
-| `02_设计文档/...接口契约.md` | B/C 唯一对接契约（字段冻结） |
-| `01_数据契约/结果schema说明.md` | C 开发前端唯一需要看的数据契约 |
-| `01_数据契约/示例结果_*.json` | 前端 mock 数据（A 原型真实结果） |
-| `01_数据契约/示例_describe_config.json` | 表单 schema 源 |
-| `01_数据契约/示例_describe_errors.json` | 错误码 → 中文 |
-| `03_可视化算法/viz_rail.py` | 列车轨迹还原算法 |
-| `04_Mock后端/mock_server.py` | Mock 后端（零依赖） |
+- compare、sweep 和 solve 共用一把串行锁。SZ14 单次求解约 19 到 25 秒，SH18 约 7 秒。**前端要设长超时，并限制扫描点数。**
 
-## 14 一句话
+**ε 模式**：`mode: "eps"`。`eps` 的键可选 `cost_wait`、`cost_crowd1`、`cost_crowd2`、`cost_hold`、`cost_km`。`minimize` 可选 `cost_km`（默认）、`cost_wait`、`cost_hold`。
 
-> 不等 B 也能把前端全流程做出来。数据契约 + 真实示例 + Mock + 可视化算法都齐了。
-> **按"求解是慢操作"设计，用轮询不用回调，baseURL 可切换**，B 什么时候来都能无缝接上。
+- **只有等待上限做精确认证**，超限会自动重解。其它上限不做复核，但照样返回 `certified: true`，页面上不能宣称“已认证”。`eps_check` 的字段是 `cap_w`、`certified`、`rounds`、`model_w`、`exact_w`、`overrun`、`history`。
+- 认证通过时结果 `status` 为 optimal；超限时为 `eps_violated`，不能当可行解；解不出来时任务 failed，错误码 E3002。
+- **ε 结果的 `timeseries` 没有 `F`、`g1`、`g2`、`q_hat`、`q_true`**，`t` 从 0 起，`solver` 和 `summary` 的字段也不同，没有 `validate`。相关的图对 ε 结果显示“未提供”。
 
-## 15 变更日志
+## 5 已定事项与默认方案
 
-- 搭好 ui 前端工程脚手架（Vue3+Vite+EP+路由）
-- 修 /api 重复前缀：env 留空，路径自带 /api
-- 新增"测试运行"页，自检四端点全通过
-- 拆解第3步为3.1~3.7七小步
-- 3.1完成：fieldTypes.ts类型映射
-- 3.2完成：FieldRenderer控件组件
-- 3.3完成：分组折叠面板+栅格布局
-- 3.4完成：config store 嵌套结构
-- 3.5完成：必填校验规则自动生成
-- 3.6完成：校验提交+错误码查表
-- 3.7完成：配置页闭环自测（第3步7/7完）
-在执行第三步时，browser 子代理三次"预算耗尽"并非操作失败 —— 它两次只用了 8/60、17/60 步就报耗尽。真实原因是 它的报告输出过长被截断 。这个故障模式对后续第 6 步（列车动画，最难的 3.0 人日项）很有用：派验证任务时要压短报告长度。
-- 拆解第4步为4.1~4.6六小步
-- 4.1完成：solve store状态机
-- 4.2完成：轮询器内置store防重入
-- 4.3完成：求解页提交表单
-- 4.4完成：进度条+日志面板
-- 4.5完成：done摘要+failed查表（杀mock实测）
-- 4.6完成：求解页闭环自测（第4步6/6完）
-- 5完成：结果总览页KPI卡片+溯源（第5步1/1）
-- ★第5步发现契约不一致（已于 v2 定稿解决，见 §16）
-- v2契约修订要点已归档
-- v2文件已同步正式目录并实测通过
-- ★前端v2契约对齐：ResultsView cost_crowd拆crowd1/crowd2、solver variables/constraints、result_status优先读、costRows简化；solve.ts加resultStatus/validate；api补metaParams；Mock实测全部通过
-- ConfigView错误表item.field→item.name，validate面板ResultsView可折叠展示V1-V8校验详情
-- vue-tsc全量零错误，Mock回包11字段summary、result_status、solver6字段、validate全部对齐
-- ★第6步列车运行动画骨架完成：VisualizeView四Tab容器（时空图step堆叠+a_total红线验收硬标准、AnimCanvas近似位置动画精确在线数、客流vs运力/热力骨架占位）；vue-tsc零错误，浏览器5/5通过
-- 架构决策：viz_rail.py的reconstruct()依赖引擎Case对象（线路里程/交路周期Tcyc）不在timeseries里，前端暂用「聚合精确+位置近似」，联调时替换B返回的精确轨迹
-- AdvisorTool收尾：roundRect→fillRect兼容旧浏览器；三个算例硬编码线路拓扑（toyline A-F 6站、line14深圳18站）；routeColor hash公式修正；solve store加caseId字段
-第6步bug修复：
--watch 增加 timeseries 依赖：时空图白屏 —— 从"先求解再进可视化"的路径进来时 watch 完全不跑，ECharts 实例从未初始化。
--加 onMounted： 不管用户怎么进入 VisualizeView，只要组件挂载了就保证`ensureCharts()` 和`renderSpaceTime()` 至少跑一次。
--动画按钮加组件存活门禁：点播放没反应 —— 动画逻辑在跑但渲染组件不存在
--读规则+memory，准备第7步
--时空图完成：a+Tr还原运行图
--修复运行图空态：兜底键改case
----
+**已确认**（2026-12-29，C 本人）：
 
-## 16 v2 契约修订（2026-10-17 负责人定稿，替代 §6.1/§6.2/§8 旧描述）
+1. 一切矛盾以 v5 包为准。
+2. 以真实后端为唯一目标。按 v2 Mock 写的对接代码可以不要，Mock 不再维护。
+3. ε 模式和预测误差注入做进页面。
+4. 本文件作为长期交接文档，持续更新状态。
 
-来源：负责人回传的修订文件（修订说明_v2.md + C核对反馈_处理报告.md）。裁定原则：**改数据不改文档**（数据补齐对齐文档）。以下为开发唯一口径。
+**默认执行方案**（已向 C 说明理由，未提异议，可随时改）：
 
-> ✅ **2026-10-17 已将 v2 全部文件覆盖同步到正式目录**（01_数据契约/、02_设计文档/、04_Mock后端/、00_先读C.md、C工期估算.md，新增 05_配套文件/；两份说明文档留在项目根），Mock 已重启并实测：result_status=optimal、summary 11 字段、cost_terms *_raw、solver.variables/constraints、/api/meta/params 全部生效。轨道交通v2 临时文件夹可删。
+- **线路数据**：先把 `06_配套文件` 的 4 份配置打包进前端，运行时用 `/api/cases` 的站数和总里程校验副本是否过期。同时请 B 加配置接口，到了再切换。
+- **参数配置页**：改成只读的参数说明。能调的参数（τ、权重、高峰断面客流、预测误差、时限、ε）放到求解页。
+- **部署**：不动 B 的包。前端用静态服务，后端跑 8017；演示前写一个一键启动脚本。
+- **旧文件**：v2 旧文件和旧代码等真实后端跑通后一次性删。
 
-**两个反馈问题的裁定**
-- `summary` 定 **11 字段**：objective / cost_wait（单位定 **人·h**）/ **cost_crowd1 / cost_crowd2**（原 cost_crowd 拆成超定员、超最大载客两项）/ cost_km / cost_hold / total_wakeups / max_standby / structure_changes / **peak_online**（原契约外野字段，正式入契）/ solve_time_s
-- `cost_terms` 键定稿：`wait_raw / crowd1_raw / crowd2_raw / km_raw / hold_raw`
+## 6 等 B 回复
 
-**其他契约变更**
-- `solver` 6 字段：name / status / gap / **variables / constraints**（旧 nvars/ncons 作废）/ runtime_s
-- `timeseries`：`s` 明确为 dict{did}（不是 list）；新增 `q_true`（真实客流，给「预测 vs 真实」图）
-- 任务回包：`status_detail` → **`result_status`**（求解结果态读它，不写 `?? status` 回退）；task 回包新增 validate
-- **新增端点** `GET /api/meta/params`；无端点删除，所有路径与请求体不变（/api/solve、task/{id}、series 等照旧）
-- mock 修两 bug：compare 不再静默返 0（回包 `{case, base_variant, rows:[{variant_id, *_raw, objective, peak_online, relative_pct}]}`）；sweep 的 case 参数生效，新增 param_label/x_unit，非法 param 返 E4001
-- describe_config：2 组 3 字段 → **7 组 42 字段**；新类型 `list[object]`、`dict[str,list[float]]`（fieldTypes 无映射，走只读兜底）
-- describe_errors：改为 **13 个错误码 E1001~E4001**（旧 3 码作废）
-- validate item 形态 `{code, name, pass, detail}`（无 field 字段）
-- health 加 version、cases 加 peak_online（纯增量）
+清单在 `给B_前端对接问题清单_20261229.md`。需要 B 先答复的两件：
 
-**前端待改（继续开发时先做）**
-1. ~~ResultsView：cost_crowd 卡拆成 cost_crowd1/cost_crowd2 两张；solver 的 nvars/ncons 改读 variables/constraints~~ ✅已完成 2026-10-27（含 result_status 优先读、costRows 简化为 *_raw、solver 补 status/gap/runtime_s、solve.ts 加 resultStatus/validate、api 补 metaParams）
-2. ~~ConfigView 错误表：字段名列从 item.field 改读 item.name~~ ✅已完成 2026-10-27（validate 面板 ResultsView 可折叠展示）
-3. 第 8 步 compare/sweep 开工时直接按新回包字段写（variant_id / *_raw / param_label / x_unit）
+1. 新增 `GET /api/cases/{case_id}/config`，让前端能取到线路配置。
+2. ε 结果的结构向普通模式对齐，并说明 `certified` 的认证范围。
 
-**遗留待向负责人确认**
-- 接口契约 §4 顶层 status 枚举仍只写 optimal/infeasible/timeout，漏 schema 说明里的 "failed"
-- 环境：Python 3.13.5；PuLP 必须钉 **3.3.2**（4.0.0 wheel 不含 CBC）；Windows 读写显式 encoding=utf-8
+其余 7 项不阻塞：错误码表、E3001 旧规则、`status_detail` 和 `inventory` 没有测试、文档滞后、ε 的两处代码小问题、未知参数被静默忽略。
+
+状态：**清单已于 2026-12-29 发给 B，等回复。**B 回复后把结论记到 §5。
+
+## 7 前端改造清单（按文件）
+
+| 文件                                                             | 要改什么                                                                                        |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `api/index.ts`                                                 | 端点改名；新增 `result()`；删掉 meta、series、validate、export                                           |
+| `api/client.ts`                                                | 加响应拦截器，把 `error.code` 和 `error.message` 解出来；compare、sweep 用长超时                              |
+| `stores/solve.ts`                                              | 改成先取 task、完成后取 result；进度按 0 到 100；日志取 `.msg`；失败读 `error`；保存完整结果                             |
+| `views/SolveView.vue`                                          | 算例读 `case_id` 和 `peaks`；加调参面板、ε 开关、预测误差滑块                                                   |
+| `views/ResultsView.vue`                                        | KPI 读 `reference_settlement`；状态读 `status_detail.class`；展示 `messages`、`forecast`、`eps_check` |
+| `views/ConfigView.vue`、`stores/config.ts`、`components/config/` | 改只读；适配新类型名（dict、list、带 null 的类型）；错误表解包                                                      |
+| `views/VisualizeView.vue`、`components/visualize/`              | 删掉硬编码的线路表，读打包的配置；步长和定员取配置；加库存图；ε 结果降级显示                                                     |
+| `views/TestView.vue`                                           | 自检项换成新端点                                                                                    |
+| `.env.development`                                             | 代理目标 8800 改成 8017                                                                           |
+| 5 个占位页                                                         | 对比、敏感性优先；导出、诊断、线路建模靠后                                                                       |
+
+可以直接复用、不用动的：工程骨架、布局、路由、ECharts 封装、`components/visualize/timetable.ts`（运行图还原）、`AnimCanvas.vue`。
+
+## 8 待办（建议顺序）
+
+| 序号 | 事项 | 状态 |
+|---|---|---|
+| 0 | 把 v5 包、B 清单和本文件提交进 git；把 B 清单交给负责人 | 完成（2026-12-29） |
+| 1 | 建虚拟环境、装依赖、启动后端，自测 28 项通过 | 待做 |
+| 2 | 重写接口层和 solve store，测试页全部通过 | 待做 |
+| 3 | 求解页：4 个算例都能求解；调参面板、ε、预测误差可用 | 待做 |
+| 4 | 结果总览：KPI、状态、校验、消息、预测误差对比 | 待做 |
+| 5 | 可视化：接入真实线路数据，补库存图，ε 结果降级显示 | 待做 |
+| 6 | 对比页、敏感性页 | 待做 |
+| 7 | 参数说明只读页、诊断页、导出（前端生成 JSON 和 CSV） | 待做 |
+| 8 | 一键启动脚本；删除旧文件和旧代码 | 待做 |
+
+## 9 经验与坑
+
+- **运行图还原**：不能让每趟车无限循环，否则在途车数会虚高。每趟车跑完一个往返就交给下一趟。可参考 `viz_rail.py`。
+- **在线车底数必须等于 `timeseries.a_total`**。这条验收标准仍然有效。
+- 时空图曾经白屏：从“先求解再进可视化”进来时 watch 不触发。已用 `onMounted` 兜底，重构时别丢。
+- SH18 的 r1、r2 从第 4 站出发。接入真实配置后要验证运行图和动画。
+- 派浏览器子代理做验证时，报告太长会被截断并误报“预算耗尽”，要让它们压短报告。
+- Windows 下 Python 读写文件显式写 `encoding="utf-8"`，运行时加 `-X utf8`。
+- v5 包内部也分层次：`02_设计文档`、`07_ε与前沿` 是历史或旧口径，不要照着做。
+
+## 10 相关文档
+
+- `给B_前端对接问题清单_20261229.md`：给 B 的问题清单
+- `给C_接口包_v5_20261110gai00/11_页面取数表.md`：页面取数规则原文
+- `给C_接口包_v5_20261110gai00/00_先读C.md`、`04_后端服务/给C_后端服务层说明_20261029gai00.md`：包内说明，部分滞后，以示例 JSON 为准
+
+## 11 更新记录（新条目加在最上面）
+
+- **2026-12-29（晚）** 问题清单已发给 B，等回复。建分支 `dev-v5` 并提交基线。开始适配，进度见 §3。
+- **2026-12-29** 把本文件重写为交接文档。当天完成：核对 v5 包（内容为 gai05，SHA256 136/136 一致）；查清真实后端与前端 v2 契约的差异；定下适配方向；写出 B 清单。**前端尚未开始适配**，环境未搭建。
+- **2026-10-27 及之前** 按 v2 Mock 完成配置页、求解页、结果页、列车动画骨架和时空图。细节见 git 历史版本。

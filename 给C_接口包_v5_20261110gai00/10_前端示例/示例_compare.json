@@ -1,0 +1,48 @@
+{
+ "case": "SZ14",
+ "peak": "morning",
+ "base_variant": "v_full",
+ "refs_frozen": {
+  "W": 73599.7365821193,
+  "C": 6343645.867580507,
+  "K": 12821.435752595282,
+  "H": 704
+ },
+ "note": "所有变体共用同一归一化基准（refs_frozen），relative_pct 由同口径 objective 计算，可直接用展示值复算。",
+ "rows": [
+  {
+   "variant_id": "v_full",
+   "name": "全部交路",
+   "objective": 0.09511064378372844,
+   "engine_objective": 0.11699199380833827,
+   "wait_raw": 6491.818755348235,
+   "crowd1_raw": 327319.80841531325,
+   "crowd2_raw": 0.0,
+   "km_raw": 4732.224421769509,
+   "hold_raw": 8.0,
+   "peak_online": 32,
+   "peak_alloc": {
+    "r0": 25,
+    "r1": 7,
+    "r2": 0
+   },
+   "relative_pct": 0.0
+  },
+  {
+   "variant_id": "v_base_r0",
+   "name": "仅全线",
+   "objective": 0.097970702808618,
+   "engine_objective": 0.12126235573152856,
+   "wait_raw": 5612.797397913746,
+   "crowd1_raw": 354687.54944652476,
+   "crowd2_raw": 0.0,
+   "km_raw": 5181.548172931033,
+   "hold_raw": 16.0,
+   "peak_online": 34,
+   "peak_alloc": {
+    "r0": 34
+   },
+   "relative_pct": 3.0070861799579793
+  }
+ ]
+}

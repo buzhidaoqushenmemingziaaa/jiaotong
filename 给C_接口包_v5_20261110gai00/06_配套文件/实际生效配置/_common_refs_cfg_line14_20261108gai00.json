@@ -1,0 +1,612 @@
+{
+ "_schema_version": "1.0",
+ "_description": "深圳地铁14号线 算例配置。结构对应《参数清单（通用版）》的四个参数接口：line=接口一, routings+turnbacks=接口二, depots=接口三, scenario+demand=接口四。",
+ "_placeholders": [
+  "line.section_length_km —— 占位值，须从线路设计文件/竣工资料替换",
+  "line.section_speed_limit_kmh —— 占位值（全线按 120 km/h 上限填写），须按信号限速表替换",
+  "line.dwell_time_s —— 占位值（各站 30 s），须按现行运行图替换",
+  "depots[*].tau_min / tau_steps —— 外生参数，运行实验时由 experiment.tau_steps_scan 扫描覆盖，此处填 null",
+  "scenario.hold_cost —— 待标定",
+  "demand.section_flow_peak_pax_per_h —— 合成数据，无真实 AFC；须用短时客流预测模型（板块①）替换"
+ ],
+ "meta": {
+  "case_id": "SZ14",
+  "line_name": "深圳地铁14号线",
+  "city": "深圳",
+  "automation_level": "GoA4",
+  "data_provenance": "公开资料 + 合成需求",
+  "station_source": "深圳地铁官网 14号线无障碍设施页（18 站，2022-10-28 开通）",
+  "config_version": "v1.3-merged",
+  "_merged_note": "本配置由 A、B 两份合并而成，是唯一权威版本；合并原则以《接口契约》为准。⚠️ B 的引擎需先支持：① min_headway_s 第三键 shared_sections；② weights 五键（beta1/beta2）；③ reprep_steps；④ hold_cost 不得默认取 0。"
+ },
+ "line": {
+  "stations": [
+   "岗厦北",
+   "黄木岗",
+   "罗湖北",
+   "布吉",
+   "石芽岭",
+   "六约北",
+   "四联",
+   "坳背",
+   "大运",
+   "嶂背",
+   "南约",
+   "宝龙",
+   "锦龙",
+   "坪山围",
+   "坪山广场",
+   "坪山中心",
+   "坑梓",
+   "沙田"
+  ],
+  "total_length_km": 50.34,
+  "design_speed_kmh": 120,
+  "max_operating_speed_kmh": 120,
+  "train_type": "A",
+  "cars_per_train": 8,
+  "capacity_pax": 2480,
+  "capacity_max_pax": 3456,
+  "stand_density_nominal": 6.0,
+  "stand_density_max": 9.0,
+  "section_length_km": [
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   2.4,
+   3.762857,
+   3.762857,
+   3.762857,
+   3.762857,
+   3.762857,
+   3.762857,
+   3.762857
+  ],
+  "section_speed_limit_kmh": [
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120,
+   120
+  ],
+  "dwell_time_s": [
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30
+  ],
+  "run_time_min": [
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.75,
+   2.357143,
+   2.357143,
+   2.357143,
+   2.357143,
+   2.357143,
+   2.357143,
+   2.357143
+  ],
+  "_run_time_note": "占位值，构造为与三个交路的 R{r} 严格自洽：Σ(1..6)=16.5、Σ(1..10)=27.5、Σ(1..17)=44.0 min；加上每站 30 s 停站后，单程时间恰为 20 / 33 / 53 min。市区段（1–10 区段）站距短、旅行速度约 52 km/h；坪山段（11–17 区段）站距长、约 96 km/h。有真实运行图时应整段替换。",
+  "min_headway_s": {
+   "shared": 170,
+   "exclusive": 195,
+   "shared_sections": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ]
+  },
+  "_min_headway_note": "共线段（岗厦北—四联）170 s，非共线段 195 s。来源：2025-02-28 版运行图。"
+ },
+ "routings": [
+  {
+   "id": "r0",
+   "name": "全线",
+   "short_name": "全线",
+   "origin": 1,
+   "terminus": 18,
+   "origin_name": "岗厦北",
+   "terminus_name": "沙田",
+   "station_count": 18,
+   "section_count": 17,
+   "run_time_min": 53.0,
+   "cycle_time_min": 116.0,
+   "is_full_line": true
+  },
+  {
+   "id": "r1",
+   "name": "南约折返",
+   "short_name": "南约",
+   "origin": 1,
+   "terminus": 11,
+   "origin_name": "岗厦北",
+   "terminus_name": "南约",
+   "station_count": 11,
+   "section_count": 10,
+   "run_time_min": 33.0,
+   "cycle_time_min": 76.0,
+   "is_full_line": false
+  },
+  {
+   "id": "r2",
+   "name": "四联折返",
+   "short_name": "四联",
+   "origin": 1,
+   "terminus": 7,
+   "origin_name": "岗厦北",
+   "terminus_name": "四联",
+   "station_count": 7,
+   "section_count": 6,
+   "run_time_min": 20.0,
+   "cycle_time_min": 50.0,
+   "is_full_line": false
+  }
+ ],
+ "_routing_note": "三级嵌套交路，三者共用岗厦北端。共线段 = 岗厦北(1)—四联(7)，该段 A{r,m} 对三个交路均为 1，承担全部交路的列车，是全线通过能力瓶颈。cycle_time_min = 2 × run_time_min + 2 × turnback_cycle_min(5.0) = 116 / 76 / 50，与声明值完全一致。",
+ "turnback_cycle_min": 5.0,
+ "turnback_recovery_min": 2.0,
+ "_turnback_cycle_note": "★ 折返相关共四个量，各管一段，不可混用：① turnbacks[*].min_time_s = 180 s 是**最小折返时间**（列车物理占用折返线，进能力上限）；② turnback_recovery_min = 2.0 min 是**折返缓冲与恢复时间**（进路办理、司机换端确认、站台作业，由 T{r} 反算的平衡项）；③ turnback_cycle_min = min_time_s + recovery = 3 + 2 = 5.0 min 是**单端折返周期**，进 T{r} = 2R{r} + 2×5.0 = 116 / 76 / 50；④ turnbacks[*].capacity_tph 是**实际折返能力**，与理论上限区分开。《模型规范》§2.1 已相应补充 t{rec} 行。",
+ "turnbacks": [
+  {
+   "station": 1,
+   "name": "岗厦北",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 25.0,
+   "tracks": 2
+  },
+  {
+   "station": 7,
+   "name": "四联",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 12.0,
+   "tracks": 1
+  },
+  {
+   "station": 11,
+   "name": "南约",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 12.0,
+   "tracks": 1
+  },
+  {
+   "station": 18,
+   "name": "沙田",
+   "type": "站后",
+   "min_time_s": 180,
+   "capacity_tph": 25.0,
+   "tracks": 2
+  }
+ ],
+ "_turnback_note": "折返站集合 S_turn = {1, 7, 11, 18}，**四站均为站后折返**。各交路端点必须落在该集合内（参数清单 §6 校验二）。turnbacks.capacity_tph 须满足 Cap_turn ≥ F_m^cap（参数清单 §2.2）。",
+ "_turnback_capacity_note": "capacity_tph 是**实测/测算的实际能力**，不是理论上限。四站最小折返时间均取 180 s（2–3 min 区间的上界，偏保守），理论上限 n_tk · 3600 / min_time_s 分别为：岗厦北与沙田 2×3600/180 = 40 列/h、四联与南约 1×3600/180 = 20 列/h。实际值（25 / 12）约为上限的 62% / 60%，差额来自进路办理、司机换端确认与站台作业时间——这是正常水平。",
+ "depots": [
+  {
+   "id": "D1",
+   "name": "昂鹅车辆段",
+   "station": 18,
+   "station_name": "沙田",
+   "tau_min": null,
+   "tau_steps": 1,
+   "u_max_tph": 32,
+   "fleet_size": 30,
+   "parking_slots": 40,
+   "lead_tracks": 2
+  },
+  {
+   "id": "D2",
+   "name": "福新停车场",
+   "station": 1,
+   "station_name": "岗厦北",
+   "tau_min": null,
+   "tau_steps": 1,
+   "u_max_tph": 16,
+   "fleet_size": 14,
+   "parking_slots": 20,
+   "lead_tracks": 1
+  }
+ ],
+ "_depot_note": "τ 与 u_max 为外生参数：运营阶段已知，模型不求解决策，由 experiment 扫描。按 Δ=15 min，u_max 须为 4 的倍数，故取 32 / 16。配属合计 30+14=44 组。",
+ "scenario": {
+  "decision_period_min": 15,
+  "horizon_steps": 16,
+  "horizon_span_min": 240,
+  "peaks": [
+   "morning",
+   "evening"
+  ],
+  "model_peaks_independently": true,
+  "min_routing_hold_steps": 4,
+  "min_fleet_per_routing": 2,
+  "max_fleet_total": 44,
+  "fleet_step": 1,
+  "target_peak_plan": {
+   "morning": {
+    "r0": 20,
+    "r1": 4,
+    "r2": 4
+   },
+   "evening": {
+    "r0": 18,
+    "r1": 4,
+    "r2": 4
+   }
+  },
+  "_target_peak_plan_note": "参考高峰开行方案（各交路在线车底数），用于校验四（区段能力自洽）与实验基线对比。各交路车底数须为 fleet_step 的整数倍，故 r1 取 4 而非 5。morning 共线段列车流 60×20/116 + 60×4/76 + 60×4/50 = 18.3 列/h，占共线段能力 21.2 列/h 的 86%。注意：共线段能力比车底总数更紧——44 组配属下，若三个交路同时开行，共线段最多只能支撑约 29–33 列在线，这正是本课题要处理的张力。",
+  "forecast_error_mape": 0.1,
+  "forecast_error_mode": "per_cell_uniform",
+  "weights": {
+   "alpha": 0.35,
+   "beta1": 0.15,
+   "beta2": 0.25,
+   "gamma": 0.15,
+   "delta": 0.1
+  },
+  "_weights_note": "基准取值，须做敏感性分析。α+β+γ+δ=1。",
+  "hold_cost": 1.0,
+  "crowding_rho_lower": 1.0,
+  "crowding_rho_upper": 1.394,
+  "initial": {
+   "morning": {
+    "fleet_per_routing": {
+     "r0": 6,
+     "r1": 0,
+     "r2": 0
+    },
+    "standby_per_depot": {
+     "D1": 3,
+     "D2": 2
+    },
+    "initial_online_per_depot": {
+     "D1": 4,
+     "D2": 2
+    }
+   },
+   "evening": {
+    "fleet_per_routing": {
+     "r0": 14,
+     "r1": 0,
+     "r2": 0
+    },
+    "standby_per_depot": {
+     "D1": 3,
+     "D2": 2
+    },
+    "initial_online_per_depot": {
+     "D1": 9,
+     "D2": 5
+    }
+   }
+  },
+  "_initial_note": "两峰初始条件不同是两峰对照实验的基础。早高峰起点 a0≈6，晚高峰起点 a0≈14，爬坡幅度差约 60%。",
+  "reprep_steps": 0,
+  "b_init_total": 5,
+  "maintenance_reserve_per_depot": {
+   "D1": 0,
+   "D2": 0
+  },
+  "preparing_per_depot": {
+   "D1": 0,
+   "D2": 0
+  },
+  "maintaining_per_depot": {
+   "D1": 0,
+   "D2": 0
+  },
+  "_initial_inventory_note": "A⁰_d：归属车场 d 的**全部初始在线**车底（无论未来是否回段），Σ_d A⁰_d 必须等于 Σ_r a⁰_r。分摊规则：按各车场出段能力 u_max_tph（D1=32 / D2=16，2:1）用最大余数法取整。★ 这是研究情景设定，不是实测归属；有真实车场归属资料时应直接覆盖。 m_d（检修不可用）、P⁰_d（初始准备中）、E⁰_d（初始整备中）本案例取 0；非零时必须同时提供到达时刻，否则守恒审计只能按「窗内不完成」保守处理。",
+  "normalization": {
+   "wait": 73599.7365821193,
+   "crowd": 6343645.867580507,
+   "km": 12821.435752595282,
+   "hold": 704
+  }
+ },
+ "demand": {
+  "source": "synthetic",
+  "calibration": "synthetic_pending_real_data",
+  "profile": "trapezoid",
+  "profile_params": {
+   "ramp_up_steps": 3,
+   "plateau_steps": 8,
+   "ramp_down_steps": 5,
+   "temporal_shape": {
+    "morning": [
+     0.1,
+     0.2,
+     0.35,
+     0.55,
+     0.75,
+     0.9,
+     1.0,
+     1.0,
+     0.97,
+     0.9,
+     0.78,
+     0.62,
+     0.45,
+     0.3,
+     0.18,
+     0.1
+    ],
+    "evening": [
+     0.18,
+     0.3,
+     0.45,
+     0.62,
+     0.78,
+     0.9,
+     0.98,
+     1.0,
+     0.98,
+     0.92,
+     0.82,
+     0.68,
+     0.52,
+     0.36,
+     0.22,
+     0.12
+    ]
+   }
+  },
+  "section_flow_peak_pax_per_h": {
+   "morning": [
+    26798.5,
+    42407.4,
+    51165.4,
+    55668.0,
+    57470.0,
+    57500.0,
+    56307.9,
+    54214.9,
+    51403.4,
+    47972.3,
+    43970.3,
+    39415.9,
+    34309.6,
+    28641.8,
+    22396.7,
+    15555.4,
+    8097.0
+   ],
+   "evening": [
+    20506.7,
+    32450.9,
+    39152.7,
+    42598.1,
+    43977.1,
+    44000.0,
+    43087.8,
+    41486.2,
+    39334.8,
+    36709.3,
+    33646.9,
+    30161.7,
+    26254.3,
+    21917.2,
+    17138.4,
+    11903.3,
+    6196.0
+   ]
+  },
+  "_demand_note": "空间剖面 section_flow_peak_pax_per_h 由 OD 重力模型导出（cbd_scale=0.12，morning 峰值 57500 / evening 44000 人/h）；时间形状见 profile_params.temporal_shape（**按峰给**）。★ 两套引擎都必须按「剖面 × 时间形状」生成 q，不得另造形状，否则需求不可比。★ demand.peaks 是可选扩展块（记录 OD 参数），B 可忽略。",
+  "peaks": {
+   "morning": {
+    "peak_total_pax_per_hour": 96000,
+    "temporal_shape": [
+     0.1,
+     0.2,
+     0.35,
+     0.55,
+     0.75,
+     0.9,
+     1.0,
+     1.0,
+     0.97,
+     0.9,
+     0.78,
+     0.62,
+     0.45,
+     0.3,
+     0.18,
+     0.1
+    ],
+    "direction": "inbound",
+    "peak_section_flow_target": 57500,
+    "cbd_scale": 0.12
+   },
+   "evening": {
+    "peak_total_pax_per_hour": 92000,
+    "temporal_shape": [
+     0.18,
+     0.3,
+     0.45,
+     0.62,
+     0.78,
+     0.9,
+     0.98,
+     1.0,
+     0.98,
+     0.92,
+     0.82,
+     0.68,
+     0.52,
+     0.36,
+     0.22,
+     0.12
+    ],
+    "direction": "outbound",
+    "peak_section_flow_target": 44000,
+    "cbd_scale": 0.12
+   }
+  },
+  "group_flow_pax_per_h": {
+   "morning": [
+    [
+     4411.0337707704875,
+     1378.4663216303297,
+     867.3443695206569
+    ],
+    [
+     8822.067541540975,
+     2756.9326432606595,
+     1734.6887390413137
+    ],
+    [
+     15438.618197696704,
+     4824.632125706153,
+     3035.7052933222985
+    ],
+    [
+     24260.68573923768,
+     7581.564768966813,
+     4770.3940323636125
+    ],
+    [
+     33082.753280778656,
+     10338.497412227473,
+     6505.0827714049265
+    ],
+    [
+     39699.30393693438,
+     12406.196894672967,
+     7806.099325685911
+    ],
+    [
+     44110.33770770487,
+     13784.663216303295,
+     8673.443695206568
+    ],
+    [
+     44110.33770770487,
+     13784.663216303295,
+     8673.443695206568
+    ],
+    [
+     42787.02757647372,
+     13371.123319814196,
+     8413.24038435037
+    ],
+    [
+     39699.30393693438,
+     12406.196894672967,
+     7806.099325685911
+    ],
+    [
+     34406.063412009804,
+     10752.037308716572,
+     6765.286082261123
+    ],
+    [
+     27348.40937877702,
+     8546.491194108043,
+     5377.535091028072
+    ],
+    [
+     19849.65196846719,
+     6203.098447336483,
+     3903.0496628429555
+    ],
+    [
+     13233.10131231146,
+     4135.398964890988,
+     2602.0331085619705
+    ],
+    [
+     7939.860787386877,
+     2481.239378934593,
+     1561.2198651371823
+    ],
+    [
+     4411.0337707704875,
+     1378.4663216303297,
+     867.3443695206569
+    ]
+   ]
+  }
+ },
+ "experiment": {
+  "tau_steps_scan": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "tau_mapping_note": "τ_min 7–13 min → 1 步；20–27 min → 2 步。必须向上取整，不可加权插值。",
+  "umax_tph_scan": [
+   12,
+   16,
+   20,
+   24,
+   28,
+   32,
+   40
+  ],
+  "mape_scan": [
+   0.05,
+   0.1,
+   0.2,
+   0.3
+  ],
+  "seeds": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "baseline": "no_lag_no_forecast_error"
+ },
+ "output": {
+  "dir": "results/SZ14",
+  "write_csv": false,
+  "write_json": false,
+  "write_figures": false,
+  "figure_format": "png",
+  "figure_dpi": 150
+ }
+}

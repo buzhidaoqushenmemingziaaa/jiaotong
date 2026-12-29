@@ -1,0 +1,161 @@
+{
+ "case": "SH18",
+ "peak": "morning",
+ "tau_steps": 1,
+ "time_limit_s": 200.0,
+ "refs": {
+  "W": 42281.345941790765,
+  "C": 6403776.69691598,
+  "K": 26933.5959990145,
+  "H": 896
+ },
+ "caps_fixed": {
+  "G1": 0.0,
+  "G2": 1.05,
+  "B": 25.200000000000003
+ },
+ "base": {
+  "exact_w": 2979.999178751601,
+  "exact_k": 5052.262696091464,
+  "exact_g1": 0.0,
+  "exact_g2": 0.0,
+  "exact_b": 24.0,
+  "model_w": 2906.4900545559462,
+  "peak_alloc": {
+   "r0": 33,
+   "r1": 0,
+   "r2": 0
+  },
+  "peak_step": 4
+ },
+ "left_end": {
+  "minimize": "W",
+  "exact_w": 2621.9646172055855,
+  "exact_k": 5945.941239032171,
+  "peak_alloc": {
+   "r0": 34,
+   "r1": 0,
+   "r2": 0
+  },
+  "peak_step": 3
+ },
+ "right_end": {
+  "minimize": "K",
+  "exact_w": 6148.695096902011,
+  "exact_k": 3866.23606031714,
+  "peak_alloc": {
+   "r0": 20,
+   "r1": 9,
+   "r2": 0
+  },
+  "peak_step": 6
+ },
+ "front": [
+  {
+   "cap_w": 2625.9,
+   "exact_w": 2625.588862009339,
+   "exact_k": 5898.278383408667,
+   "exact_g1": 0.0,
+   "exact_g2": 0.0,
+   "exact_b": 25.0,
+   "model_w": 2625.5519950244384,
+   "certified": true,
+   "rounds": 1,
+   "peak_alloc": {
+    "r0": 34,
+    "r1": 0,
+    "r2": 0
+   },
+   "peak_step": 3,
+   "seconds": 3.6,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 3797.5,
+   "exact_w": 3793.631805587102,
+   "exact_k": 4229.713893438145,
+   "exact_g1": 0.0,
+   "exact_g2": 0.0,
+   "exact_b": 25.0,
+   "model_w": 3791.7263339081082,
+   "certified": true,
+   "rounds": 2,
+   "peak_alloc": {
+    "r0": 23,
+    "r1": 7,
+    "r2": 0
+   },
+   "peak_step": 6,
+   "seconds": 199.6,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 4973.1,
+   "exact_w": 4970.867131092558,
+   "exact_k": 3884.8838580654215,
+   "exact_g1": 0.0,
+   "exact_g2": 0.0,
+   "exact_b": 25.0,
+   "model_w": 4969.111973960752,
+   "certified": true,
+   "rounds": 1,
+   "peak_alloc": {
+    "r0": 20,
+    "r1": 9,
+    "r2": 0
+   },
+   "peak_step": 6,
+   "seconds": 233.9,
+   "status": "Optimal"
+  },
+  {
+   "cap_w": 6148.7,
+   "exact_w": 6148.695096902011,
+   "exact_k": 3866.23606031714,
+   "exact_g1": 0.0,
+   "exact_g2": 0.0,
+   "exact_b": 25.0,
+   "model_w": 5899.409579788528,
+   "certified": true,
+   "rounds": 0,
+   "peak_alloc": {
+    "r0": 20,
+    "r1": 9,
+    "r2": 0
+   },
+   "peak_step": 6,
+   "seconds": 5.6,
+   "status": "Optimal"
+  }
+ ],
+ "derived": {
+  "km_per_pax_hour": [
+   0.015832361167843256,
+   1.4285129661925284
+  ],
+  "km_per_pax_hour_by_interval": [
+   1.4285,
+   0.2929,
+   0.0158
+  ],
+  "implied_wait_value_yuan_per_pax_h": [
+   3.3513942120090605,
+   302.38762468363444
+  ],
+  "cost_conversion_yuan_per_pax_h": [
+   3.3513942120090605,
+   302.38762468363444
+  ],
+  "yuan_per_train_km": 211.68,
+  "yuan_per_car_km": 35.28,
+  "cars_per_train_used": 6.0,
+  "cost_note": "情景成本折算：行业平均每车公里运营成本×编组，非边际现金成本，35.28 的年份口径待核验（2024 协会年报为 33.42）。",
+  "endpoint": {
+   "d_wait": -3523.1062348926716,
+   "d_km": 2032.0423230915267,
+   "wait_pct": -57.298437788332855,
+   "km_pct": 52.558671829387514
+  }
+ },
+ "note": "所有数值来自 rolling.evaluate_plan()（整数决策精确复算）；cap_w 单位人·h；certified=True 表示精确 W ≤ cap。模型内 W 因 1/F 切线松弛系统性偏低约 1.5%，仅作诊断，不得作为结论引用。左端=只压等待，右端=只省车公里。"
+}

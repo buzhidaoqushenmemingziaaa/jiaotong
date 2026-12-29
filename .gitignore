@@ -1,0 +1,4 @@
+# Python 运行产物与本地虚拟环境
+__pycache__/
+*.pyc
+.venv/

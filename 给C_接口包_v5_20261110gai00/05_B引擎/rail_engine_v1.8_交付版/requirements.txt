@@ -1,0 +1,4 @@
+# Tested on Python 3.13; PuLP wheel includes CBC.
+pulp==3.3.0
+numpy>=2.2,<3
+matplotlib>=3.9,<4

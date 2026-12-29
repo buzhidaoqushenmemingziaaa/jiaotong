@@ -1,0 +1,4600 @@
+--- original/engine/demand.py
++++ improved/engine/demand.py
+@@ -0,0 +1,210 @@
++"""需求加载与 D 方预测接口。引擎不生成随机预测；实验夹具在 experiments/。"""
++
++from __future__ import annotations
++import csv
++import math
++from pathlib import Path
++from .specs import ConfigError
++
++
++def matrix(value, rows, cols, name):
++    if not isinstance(value, (list, tuple)) or len(value) != rows:
++        raise ConfigError("E1002", f"{name} 应为 {rows}×{cols} 数组")
++    out = []
++    for row in value:
++        if not isinstance(row, (list, tuple)) or len(row) != cols:
++            raise ConfigError("E1002", f"{name} 每行应有 {cols} 列")
++        try:
++            vals = [float(v) for v in row]
++        except (TypeError, ValueError) as exc:
++            raise ConfigError("E1002", f"{name} 含非数值") from exc
++        if any(not math.isfinite(v) or v < 0 for v in vals):
++            raise ConfigError("E1002", f"{name} 必须非负且有限")
++        out.append(vals)
++    return out
++
++
++def load_demand(path):
++    if isinstance(path, dict):
++        return path
++    try:
++        with Path(path).open(encoding="utf-8-sig", newline="") as f:
++            reader = csv.reader(f)
++            header = next(reader)
++            cols = len(header) - 1
++            if [x.strip() for x in header] != ["t"] + [
++                f"sec{i}" for i in range(1, cols + 1)
++            ]:
++                raise ValueError("表头应为 t,sec1,...,secM")
++            rows = [row for row in reader if row]
++            if not rows or any(len(row) != cols + 1 for row in rows):
++                raise ValueError("行宽不一致或数据为空")
++            times = [float(row[0]) for row in rows]
++            if times != list(range(1, len(rows) + 1)):
++                raise ValueError("t 必须连续从 1 开始，不可重复、跳号或含小数")
++            values = matrix([row[1:] for row in rows], len(rows), cols, "CSV")
++            return {
++                "t": list(range(1, len(rows) + 1)),
++                "section_flow_pax_per_h": values,
++            }
++    except (OSError, ValueError, StopIteration, UnicodeError) as exc:
++        raise ConfigError("E1002", f"无法读取客流 CSV：{exc}") from exc
++
++
++def trapezoid_factors(cfg, peak=None):
++    h = cfg.scenario.horizon_steps
++    pp = cfg.demand.profile_params
++    shape = pp.get("temporal_shape")
++    if isinstance(shape, dict):
++        if peak not in shape:
++            raise ConfigError("E1002", f"temporal_shape 缺少峰 {peak}")
++        shape = shape[peak]
++    if shape is not None:
++        return [row[0] for row in matrix([[v] for v in shape], h, 1, "temporal_shape")]
++    up, plateau, down = [
++        pp.get(k, 0) for k in ("ramp_up_steps", "plateau_steps", "ramp_down_steps")
++    ]
++    if not pp:
++        return [1.0] * h
++    if (
++        any(not isinstance(v, int) or v < 0 for v in (up, plateau, down))
++        or up + plateau + down != h
++    ):
++        raise ConfigError("E1002", "梯形各阶段步数之和必须等于 horizon_steps")
++
++    def ramp(a, b, n):
++        return [b] if n == 1 else [a + (b - a) * i / (n - 1) for i in range(n)]
++
++    return ramp(0.45, 1.0, up) + [1.0] * plateau + ramp(1.0, 0.35, down)
++
++
++def prepare_demand(cfg, peak, seed=0):
++    h, m = cfg.scenario.horizon_steps, cfg.line.n_sections
++    if cfg.demand.source == "csv":
++        if not cfg.demand.path:
++            raise ConfigError("E1001", "demand.source=csv 时必须给 path")
++        q = load_demand(cfg.demand.path)["section_flow_pax_per_h"]
++    else:
++        profile = matrix(
++            [cfg.demand.section_flow_peak_pax_per_h.get(peak)], 1, m, "断面高峰客流"
++        )[0]
++        q = [[v * f for v in profile] for f in trapezoid_factors(cfg, peak)]
++    q = matrix(q, h, m, "真实客流")
++    return {"true": q, "forecast": [row[:] for row in q]}
++
++
++def service_groups(cfg, topo):
++    """按能全程服务 OD 的交路集合分组，排序固定且与线路名称无关。"""
++    if cfg.demand.service_groups:
++        groups = cfg.demand.service_groups
++        ids = {r.id for r in cfg.routings}
++        if any(not g.get("routes") or not set(g["routes"]) <= ids for g in groups):
++            raise ConfigError("E1003", "service_groups.routes 含未知交路或空集合")
++        if len({g["id"] for g in groups}) != len(groups):
++            raise ConfigError("E1003", "服务组 id 重复")
++        return groups
++    groups = set()
++    for i in range(1, cfg.line.n_stations):
++        for j in range(i + 1, cfg.line.n_stations + 1):
++            eligible = tuple(
++                r.id for r in cfg.routings if r.origin <= i and j <= r.terminus
++            )
++            if eligible:
++                groups.add(eligible)
++    return [
++        {"id": f"group_{i+1}", "routes": list(r)}
++        for i, r in enumerate(sorted(groups, key=lambda x: (len(x), x)))
++    ]
++
++
++def proxy_groups(cfg, topo, groups, q):
++    """无 OD 时的显式断面代理，仅适用于嵌套组，不能声称是真实上车人数。"""
++    sets = [set(g["routes"]) for g in groups]
++    if any(not (a <= b or b <= a) for a in sets for b in sets):
++        raise ConfigError(
++            "E1002", "非嵌套线路须提供 demand.group_flow_pax_per_h 及 service_groups"
++        )
++    out = []
++    for row in q:
++        vals = [0.0] * len(groups)
++        for i in sorted(range(len(groups)), key=lambda i: len(sets[i])):
++            sections = [
++                m
++                for m in range(cfg.line.n_sections)
++                if {r.id for r in cfg.routings if topo.A[r.id][m]} == sets[i]
++            ]
++            total = max((row[m] for m in sections), default=0.0)
++            vals[i] = max(
++                0.0,
++                total - sum(vals[j] for j in range(len(groups)) if sets[j] < sets[i]),
++            )
++        out.append(vals)
++    return out
++
++
++def prepare_inputs(cfg, topo, peak, forecast, mode):
++    q = prepare_demand(cfg, peak)["true"]
++    groups = service_groups(cfg, topo)
++    rawg = cfg.demand.group_flow_pax_per_h.get(peak)
++    proxy = rawg is None
++    qg = (
++        proxy_groups(cfg, topo, groups, q)
++        if proxy
++        else matrix(rawg, len(q), len(groups), "真实服务组客流")
++    )
++    messages = []
++    if proxy:
++        messages.append(
++            "W_GROUP_PROXY: 未提供 OD 服务组真实上车率，使用嵌套断面差额代理；不能据此声称复现 A 的 OD 黄金基准。"
++        )
++    forecast = {} if forecast is None else forecast
++    if not isinstance(forecast, dict):
++        raise ConfigError("E1003", "forecast 必须是 dict 或 None")
++    if forecast and "q" not in forecast and not forecast.get("at"):
++        messages.append(
++            "W_FORECAST_METADATA_ONLY: forecast 只有 mape/seed 等元数据，没有预测数组；按契约使用真值，不在引擎内制造误差。"
++        )
++    if forecast.get("at") and mode != "rolling":
++        raise ConfigError("E1003", "forecast.at 仅用于 rolling 模式")
++
++    def parse(block):
++        qhat = matrix(block.get("q", q), len(q), cfg.line.n_sections, "forecast.q")
++        if "qg" in block:
++            gh = matrix(block["qg"], len(q), len(groups), "forecast.qg")
++        elif proxy:
++            gh = proxy_groups(cfg, topo, groups, qhat)
++        elif qhat == q:
++            gh = qg
++        else:
++            raise ConfigError(
++                "E1002", "有真实服务组数据时，非完美预测须同时提供 forecast.qg"
++            )
++        return {"q": qhat, "qg": gh}
++
++    initial = parse(forecast)
++    updates = {}
++    for key, block in forecast.get("at", {}).items():
++        try:
++            t = int(key)
++        except (ValueError, TypeError) as exc:
++            raise ConfigError("E1003", "forecast.at 索引须为 0 起整数") from exc
++        if (
++            str(t) != str(key)
++            or not 0 <= t < len(q)
++            or not isinstance(block, dict)
++            or "q" not in block
++        ):
++            raise ConfigError(
++                "E1002", "forecast.at[t0] 须给全时域 [T][M] 预测数组且索引不越界"
++            )
++        updates[t] = parse(block)
++    return {
++        "true": q,
++        "true_groups": qg,
++        "groups": groups,
++        "initial": initial,
++        "updates": updates,
++        "messages": messages,
++        "group_source": "section_proxy" if proxy else "provided",
++        "metadata": {k: forecast.get(k) for k in ("mape", "seed")},
++    }
+--- original/engine/evaluate.py
++++ improved/engine/evaluate.py
+@@ -1,193 +1,264 @@
+-# -*- coding: utf-8 -*-
+-"""从变量取值整理出 results dict。
+-
+-对应接口契约 §4（summary/timeseries/validate/solver）与模型规范 §5/§6。
+-"""
++"""统一的成本结算：求解目标、预测结算与真实客流结算使用同一公式。"""
+ 
+ from __future__ import annotations
+-
+-from typing import Any
+-
++import math
+ import pulp
+-
+-from .solve import SolveResult
+-from .specs import CaseConfig
+-from .topology import Topology
+-from .validate import ValidateReport
+-
+-
+-def _val(expr: Any) -> float:
+-    value = pulp.value(expr)
+-    return 0.0 if value is None else float(value)
+-
+-
+-def _round_int(expr: Any) -> int:
+-    return int(round(_val(expr)))
++from .model_core import effective_tau, initial_allocation
++
++
++def extract_step(v, t, cfg):
++    def integer(expr):
++        val = pulp.value(expr)
++        if val is None or abs(val - round(val)) > 1e-4:
++            raise ValueError("解中存在未赋值或非整数决策")
++        return int(round(val))
++
++    row = {
++        key: {ident: integer(expr) for ident, expr in v[key][t].items()}
++        for key in ("a", "w", "x", "u", "b", "s")
++    }
++    row["a_total"] = sum(row["a"].values())
++    row["z"] = integer(v["z"][t])
++    return row
++
++
++def empty_plan(cfg):
++    return {
++        **{k: {r.id: [] for r in cfg.routings} for k in ("a", "w")},
++        **{k: {d.id: [] for d in cfg.depots} for k in ("x", "u", "b", "s")},
++        "a_total": [],
++        "z": [],
++    }
++
++
++def append_step(plan, row):
++    for key in plan:
++        if isinstance(plan[key], dict):
++            for ident in plan[key]:
++                plan[key][ident].append(row[key][ident])
++        else:
++            plan[key].append(row[key])
++
++
++def settle(plan, cfg, topo, const, groups, q, qg, refs):
++    h = len(plan["a_total"])
++    dt = cfg.scenario.decision_period_min
++    flow = [
++        [
++            sum(
++                topo.A[r.id][m] * 60 * plan["a"][r.id][t] / r.cycle_time_min
++                for r in cfg.routings
++            )
++            for m in range(cfg.line.n_sections)
++        ]
++        for t in range(h)
++    ]
++    rho2 = (
++        cfg.scenario.crowding_rho_upper
++        or cfg.line.capacity_max_pax / cfg.line.capacity_pax
++    )
++    gaps = [
++        [
++            [
++                max(0.0, q[t][m] - rho * cfg.line.capacity_pax * flow[t][m])
++                for m in range(cfg.line.n_sections)
++            ]
++            for t in range(h)
++        ]
++        for rho in (cfg.scenario.crowding_rho_lower, rho2)
++    ]
++    cycles = {r.id: r.cycle_time_min for r in cfg.routings}
++    wait = 0.0
++    unserved = 0.0
++    for t in range(h):
++        for i, g in enumerate(groups):
++            f = sum(60 * plan["a"][r][t] / cycles[r] for r in g["routes"])
++            if f > 0:
++                wait += qg[t][i] * dt / 60 / (2 * f)
++            elif qg[t][i] > 0:
++                unserved += qg[t][i] * dt / 60
++    tau = effective_tau(cfg)
++    hold_b = sum(sum(row) for row in plan["b"].values())
++    hold_x = sum(
++        plan["x"][d.id][t - j]
++        for t in range(h)
++        for d in cfg.depots
++        for j in range(tau[d.id])
++        if t - j >= 0
++    )
++    km = sum(
++        plan["a"][r.id][t] * 2 * const["lengths"][r.id] / r.cycle_time_min * dt
++        for r in cfg.routings
++        for t in range(h)
++    )
++    c1 = sum(map(sum, gaps[0]))
++    c2 = sum(map(sum, gaps[1]))
++    hold = hold_b + hold_x
++    wt = cfg.scenario.weights
++    weighted = {
++        "wait": wt["alpha"] * wait / refs["wait"],
++        "crowd1": wt["beta1"] * c1 / refs["crowd"],
++        "crowd2": wt["beta2"] * c2 / refs["crowd"],
++        "km": wt["gamma"] * km / refs["km"],
++        "hold": wt["delta"] * cfg.scenario.hold_cost * hold / refs["hold"],
++    }
++    terms = {
++        "wait_raw": wait if not unserved else None,
++        "crowd1_raw": c1,
++        "crowd2_raw": c2,
++        "crowd_raw": c1 + c2,
++        "km_raw": km,
++        "hold_raw": hold,
++        "hold_standby": hold_b,
++        "hold_preparation": hold_x,
++        "weighted": weighted,
++        "reference_costs": refs,
++        "weights": dict(wt),
++        "hold_cost": cfg.scenario.hold_cost,
++        "unserved_group_arrivals": unserved,
++    }
++    terms.update(
++        {"wait": terms["wait_raw"], "crowd1": c1, "crowd2": c2, "km": km, "hold": hold}
++    )
++    return {
++        "objective": sum(weighted.values()) if not unserved else None,
++        "terms": terms,
++        "F": flow,
++        "g1": gaps[0],
++        "g2": gaps[1],
++    }
+ 
+ 
+ def evaluate(
+-    vars_: dict[str, Any],
+-    cfg: CaseConfig,
+-    topo: Topology,
+-    const: dict[str, Any],
+-    peak_req: dict[str, Any],
+-    solve_result: SolveResult | None = None,
+-    validate_report: ValidateReport | None = None,
+-    messages: list[str] | None = None,
+-) -> dict[str, Any]:
++    plan,
++    cfg,
++    topo,
++    const,
++    inputs,
++    qhat,
++    ghat,
++    refs,
++    solve_results,
++    report,
++    messages,
++    peak,
++    mode,
++    window,
++    baseline=None,
++):
++    predicted = settle(plan, cfg, topo, const, inputs["groups"], qhat, ghat, refs)
++    actual = settle(
++        plan,
++        cfg,
++        topo,
++        const,
++        inputs["groups"],
++        inputs["true"],
++        inputs["true_groups"],
++        refs,
++    )
+     h = cfg.scenario.horizon_steps
+-    r_ids = [r.id for r in cfg.routings]
+-    d_ids = [d.id for d in cfg.depots]
+-    m_ids = list(range(1, cfg.line.n_sections + 1))
+-    t_list = list(range(1, h + 1))
+-
+-    a_series = {rid: [_round_int(vars_["a"][t][rid]) for t in t_list] for rid in r_ids}
+-    a_total = [sum(a_series[rid][i] for rid in r_ids) for i in range(h)]
+-    x_series = {did: [_round_int(vars_["x"][t][did]) for t in t_list] for did in d_ids}
+-    u_series = {did: [_round_int(vars_["u"][t][did]) for t in t_list] for did in d_ids}
+-    b_series = {did: [_round_int(vars_["b"][t][did]) for t in t_list] for did in d_ids}
+-    s_series = [_round_int(vars_["s"][t]) for t in t_list]
+-    w_series = {rid: [_round_int(vars_["w"][t][rid]) for t in t_list] for rid in r_ids}
+-    z_series = [_round_int(vars_["z"][t]) for t in t_list]
+-    F_series = {m: [_val(vars_["F"][t][m]) for t in t_list] for m in m_ids}
+-    g_series = {m: [_val(vars_["g"][t][m]) for t in t_list] for m in m_ids}
+-
+-    k_indices = list(range(len(const["K"])))
+-    wait_raw = sum(
+-        const["W"][(t, rid, k)] * _val(vars_["lam"][t][rid][k])
+-        for t in t_list
+-        for rid in r_ids
+-        for k in k_indices
+-    )
+-    crowd_raw = sum(g_series[m][i] for i in range(h) for m in m_ids)
+-    km_raw = sum(
+-        const["V"][k] * _val(vars_["lam"][t][rid][k])
+-        for t in t_list
+-        for rid in r_ids
+-        for k in k_indices
+-    )
+-    hold_raw = sum(b_series[did][i] for i in range(h) for did in d_ids)
+-    hold_cost = cfg.scenario.hold_cost if cfg.scenario.hold_cost is not None else 0.0
+-
+-    weights = cfg.scenario.weights
+-    objective_raw = (
+-        weights["alpha"] * wait_raw
+-        + weights["beta"] * crowd_raw
+-        + weights["gamma"] * km_raw
+-        + weights["delta"] * hold_cost * hold_raw
+-    )
+-
+-    refs = _reference_costs(cfg, const, peak_req)
+-    crowd_ref = refs["crowd"]
+-    if crowd_ref <= 1e-9:
+-        crowd_ref = crowd_raw if crowd_raw > 1e-9 else 1.0
+-    objective_norm = (
+-        weights["alpha"] * wait_raw / max(refs["wait"], 1.0)
+-        + weights["beta"] * crowd_raw / max(crowd_ref, 1e-9)
+-        + weights["gamma"] * km_raw / max(refs["km"], 1.0)
+-        + weights["delta"] * hold_raw / max(refs["hold"], 1.0)
+-    )
+-    objective = objective_norm
+-
+-    validate_dict = (
+-        validate_report.as_dict()
+-        if validate_report is not None
+-        else {"pass": True, "items": []}
+-    )
+-    solver_dict = {
+-        "name": "CBC",
+-        "status": solve_result.status if solve_result else "not_solved",
+-        "gap": solve_result.gap if solve_result else None,
+-        "variables": solve_result.variables if solve_result else 0,
+-        "constraints": solve_result.constraints if solve_result else 0,
+-    }
+-
+-    status = solve_result.status if solve_result else "not_solved"
++    ts = {"t": list(range(1, h + 1)), **plan}
++    for key, rows in (
++        ("F", predicted["F"]),
++        ("g1", predicted["g1"]),
++        ("g2", predicted["g2"]),
++        ("q_hat", qhat),
++        ("q_true", inputs["true"]),
++    ):
++        ts[key] = {
++            str(m + 1): [rows[t][m] for t in range(h)]
++            for m in range(cfg.line.n_sections)
++        }
++    ts["qg_hat"] = {
++        g["id"]: [ghat[t][i] for t in range(h)] for i, g in enumerate(inputs["groups"])
++    }
++    ts["qg_true"] = {
++        g["id"]: [inputs["true_groups"][t][i] for t in range(h)]
++        for i, g in enumerate(inputs["groups"])
++    }
++    ts["g"] = ts["g2"]  # deprecated read-only compatibility alias
++    errors = [
++        abs(qhat[t][m] - q) / q
++        for t, row in enumerate(inputs["true"])
++        for m, q in enumerate(row)
++        if q > 0
++    ]
++    online0, source = initial_allocation(cfg, peak)
++    status = (
++        "optimal" if all(s.status == "optimal" for s in solve_results) else "timeout"
++    )
++    chosen = predicted if mode == "single" else actual
++    ct = chosen["terms"]
++    elapsed = sum(s.solve_time_s for s in solve_results)
++    regret = None
++    if (
++        baseline is not None
++        and chosen["objective"] is not None
++        and actual["objective"] is not None
++    ):
++        regret = (actual["objective"] - baseline) / max(abs(baseline), 0.000000000001)
+     return {
+         "status": status,
+         "case_id": cfg.meta.case_id,
+-        "peak": peak_req.get("peak", ""),
+-        "validate": validate_dict,
++        "peak": peak,
++        "validate": report.as_dict(),
+         "summary": {
+-            "objective": objective,
+-            "cost_wait": wait_raw * 60.0,
+-            "cost_crowd": crowd_raw,
+-            "cost_km": km_raw,
+-            "cost_hold": hold_raw,
+-            "total_wakeups": sum(sum(vals) for vals in x_series.values()),
+-            "max_standby": max((max(vals) if vals else 0 for vals in b_series.values()), default=0),
+-            "structure_changes": sum(z_series),
+-            "solve_time_s": solve_result.solve_time_s if solve_result else 0.0,
++            "objective": chosen["objective"],
++            "forecast_objective": predicted["objective"],
++            "actual_objective": actual["objective"],
++            "perfect_information_objective": baseline,
++            "regret": regret,
++            "cost_wait": ct["wait_raw"] * 60 if ct["wait_raw"] is not None else None,
++            "cost_crowd": ct["crowd_raw"] * cfg.scenario.decision_period_min / 60,
++            "cost_km": ct["km_raw"],
++            "cost_hold": ct["hold_raw"],
++            "total_wakeups": sum(map(sum, plan["x"].values())),
++            "max_standby": max(
++                sum(plan["b"][d.id][t] for d in cfg.depots) for t in range(h)
++            ),
++            "structure_changes": sum(plan["z"]),
++            "peak_online": max(plan["a_total"]),
++            "solve_time_s": elapsed,
+         },
+-        "timeseries": {
+-            "t": t_list,
+-            "a": a_series,
+-            "a_total": a_total,
+-            "x": x_series,
+-            "u": u_series,
+-            "b": b_series,
+-            "s": s_series,
+-            "w": w_series,
+-            "z": z_series,
+-            "F": F_series,
+-            "g": g_series,
++        "timeseries": ts,
++        "cost_terms": ct,
++        "forecast_cost_terms": predicted["terms"],
++        "actual_cost_terms": actual["terms"],
++        "solver": {
++            "name": "CBC",
++            "status": status,
++            "gap": solve_results[0].gap if mode == "single" else None,
++            "objective": solve_results[0].objective if mode == "single" else None,
++            "lower_bound": solve_results[0].lower_bound if mode == "single" else None,
++            "variables": max(s.variables for s in solve_results),
++            "constraints": max(s.constraints for s in solve_results),
++            "runtime_s": elapsed,
++            "subproblems": [s.__dict__ for s in solve_results],
++            "optimality_scope": (
++                "whole_horizon" if mode == "single" else "each_receding_subproblem_only"
++            ),
+         },
+-        "cost_terms": {
+-            "wait_raw": wait_raw,
+-            "crowd_raw": crowd_raw,
+-            "km_raw": km_raw,
+-            "hold_raw": hold_raw,
+-            "objective_raw": objective_raw,
+-            "reference_costs": refs,
+-            "weights": dict(weights),
+-            "hold_cost": hold_cost,
++        "params_used": {
++            "tau_steps": effective_tau(cfg),
++            "u_max_tph": {d.id: d.u_max_tph for d in cfg.depots},
++            "reprep_steps": cfg.scenario.reprep_steps,
++            "forecast_error_mape": sum(errors) / len(errors) if errors else 0.0,
++            "forecast_error_mape_requested": inputs["metadata"].get("mape"),
++            "forecast_error_seed": inputs["metadata"].get("seed"),
++            "weights": dict(cfg.scenario.weights),
++            "hold_cost": cfg.scenario.hold_cost,
++            "horizon_steps": h,
++            "target_peak_plan": cfg.scenario.target_peak_plan[peak],
++            "mode": mode,
++            "window": window,
++            "normalization": refs,
++            "initial_online_per_depot": online0,
++            "initial_allocation_source": source,
++            "group_source": inputs["group_source"],
++            "service_groups": inputs["groups"],
++            "waiting_unit": "passenger_hour",
++            "objective_basis": "forecast" if mode == "single" else "true_demand",
+         },
+-        "solver": solver_dict,
+-        "messages": list(messages or []),
+-    }
+-
+-
+-def _reference_costs(
+-    cfg: CaseConfig,
+-    const: dict[str, Any],
+-    peak_req: dict[str, Any],
+-) -> dict[str, float]:
+-    """按参考高峰方案计算四项目标基准，用于量纲归一。"""
+-    peak = peak_req.get("peak", cfg.scenario.peaks[0])
+-    target = cfg.scenario.target_peak_plan.get(peak, {})
+-    demand = peak_req["demand"]
+-    route_sections = const["route_sections"]
+-    h = cfg.scenario.horizon_steps
+-
+-    wait_ref = 0.0
+-    km_ref = 0.0
+-    for r in cfg.routings:
+-        a_ref = int(target.get(r.id, 0))
+-        if a_ref <= 0:
+-            continue
+-        sections = route_sections[r.id]
+-        q_ref = max((demand[t - 1][m] for t in range(1, h + 1) for m in sections), default=0.0)
+-        wait_ref += q_ref * r.cycle_time_min / (2.0 * a_ref) * h
+-        km_ref += a_ref * cfg.line.total_length_km * cfg.scenario.decision_period_min / 60.0 * h
+-
+-    crowd_ref = 0.0
+-    rho_upper = cfg.scenario.crowding_rho_upper
+-    if rho_upper is None:
+-        rho_upper = cfg.line.capacity_max_pax / cfg.line.capacity_pax
+-    for m in range(cfg.line.n_sections):
+-        flow_ref = sum(
+-            (1 if r.origin <= m + 1 <= r.terminus - 1 else 0)
+-            * 60.0
+-            * int(target.get(r.id, 0))
+-            / r.cycle_time_min
+-            for r in cfg.routings
+-        )
+-        q_ref_m = max(demand[t][m] for t in range(h))
+-        crowd_ref += max(0.0, q_ref_m - rho_upper * cfg.line.capacity_pax * flow_ref) * h
+-
+-    return {
+-        "wait": wait_ref,
+-        "crowd": crowd_ref,
+-        "km": km_ref,
+-        "hold": max(1.0, 0.0),
+-    }
++        "messages": messages,
++    }
+--- original/engine/model_core.py
++++ improved/engine/model_core.py
+@@ -1,511 +1,385 @@
+-# -*- coding: utf-8 -*-
+-"""需求读取、档位预计算与 C1–C13 MILP 建模。
+-
+-对应文档：
+-  - 模型规范 §2.6、§3、§4、§5
+-  - 接口契约 §3.7、§5.3
+-"""
++"""模型规范 C1–C15。服务组候车用凸倒数的割平面精确求解。"""
+ 
+ from __future__ import annotations
+-
+-import csv
+ import math
+-from pathlib import Path
+-from typing import Any
+-
+-import numpy as np
+ import pulp
+-
+-from .specs import CaseConfig, ConfigError
+-from .topology import Topology
+-
+-
+-def _linear_ramp(start: float, end: float, n: int) -> list[float]:
+-    if n <= 0:
+-        return []
+-    if n == 1:
+-        return [end]
+-    return [start + (end - start) * i / (n - 1) for i in range(n)]
+-
+-
+-def trapezoid_factors(cfg: CaseConfig) -> list[float]:
+-    """由 profile_params 构造长度为 horizon_steps 的合成客流形状。"""
+-    h = cfg.scenario.horizon_steps
+-    pp = cfg.demand.profile_params
+-    ramp_up = int(pp.get("ramp_up_steps", 0))
+-    plateau = int(pp.get("plateau_steps", h))
+-    ramp_down = int(pp.get("ramp_down_steps", 0))
+-    if ramp_up + plateau + ramp_down != h:
+-        # 配置不完整时退化为全平台，不因此阻断开发算例。
+-        return [1.0] * h
+-    factors = _linear_ramp(0.45, 1.0, ramp_up)
+-    factors += [1.0] * plateau
+-    factors += _linear_ramp(1.0, 0.35, ramp_down)
+-    return factors[:h]
+-
+-
+-def load_demand(path: str | Path | dict[str, Any]) -> dict[str, Any]:
+-    """读取 D 方产出的客流 CSV，或直接接收已解析的数组。
+-
+-    CSV 约定：行数 = horizon_steps，列数 = N−1，单位为 人/h。
+-    任一维度错误抛 E1002。
+-    """
+-    if isinstance(path, dict):
+-        return path
+-    p = Path(path)
+-    try:
+-        rows = []
+-        with p.open("r", encoding="utf-8", newline="") as fh:
+-            reader = csv.reader(fh)
+-            header = next(reader, None)
+-            if not header or header[0].strip().lower() != "t":
+-                raise ConfigError("E1002", f"客流 CSV 缺少表头：{p}")
+-            for row in reader:
+-                if not row:
+-                    continue
+-                rows.append([float(v) for v in row])
+-    except FileNotFoundError as exc:
+-        raise ConfigError("E1002", f"客流文件不存在：{p}") from exc
+-    if not rows:
+-        raise ConfigError("E1002", f"客流 CSV 为空：{p}")
++from .specs import ConfigError
++from .demand import load_demand, prepare_demand, trapezoid_factors
++
++
++def effective_tau(cfg):
+     return {
+-        "t": [int(r[0]) for r in rows],
+-        "section_flow_pax_per_h": [r[1:] for r in rows],
+-    }
+-
+-
+-def prepare_demand(
+-    cfg: CaseConfig,
+-    peak: str,
+-    seed: int = 0,
+-) -> dict[str, list[list[float]]]:
+-    """生成本峰每个时段的真实断面客流与预测客流。
+-
+-    返回 {"true": H×M, "forecast": H×M}。配置或 CSV 中始终保存真实 q，
+-    预测误差只在引擎内部按 forecast_error_mode 添加。
+-    """
+-    h = cfg.scenario.horizon_steps
+-    m = cfg.line.n_sections
+-
+-    if cfg.demand.source == "csv" and cfg.demand.path:
+-        loaded = load_demand(cfg.demand.path)
+-        true = loaded.get("section_flow_pax_per_h")
+-        if not isinstance(true, list):
+-            raise ConfigError("E1002", "CSV 需求数据缺少 section_flow_pax_per_h")
+-    else:
+-        peak_flow = cfg.demand.section_flow_peak_pax_per_h.get(peak)
+-        if peak_flow is None:
+-            raise ConfigError("E1002", f"缺少峰 {peak} 的断面客流")
+-        if len(peak_flow) != m:
++        d.id: (
++            d.tau_steps
++            if d.tau_steps is not None
++            else (
++                math.ceil(d.tau_min / cfg.scenario.decision_period_min)
++                if d.tau_min is not None
++                else 0
++            )
++        )
++        for d in cfg.depots
++    }
++
++
++def initial_allocation(cfg, peak):
++    init = cfg.scenario.initial[peak]
++    a0 = sum(init["fleet_per_routing"].values())
++    provided = (
++        getattr(cfg, "_raw", {})
++        .get("scenario", {})
++        .get("initial", {})
++        .get(peak, {})
++        .get("online_per_depot")
++    )
++    if provided is not None:
++        if (
++            set(provided) != {d.id for d in cfg.depots}
++            or any(not isinstance(v, int) or v < 0 for v in provided.values())
++            or sum(provided.values()) != a0
++        ):
+             raise ConfigError(
+-                "E1002",
+-                f"峰 {peak} 断面客流应为 {m} 项，实际 {len(peak_flow)} 项",
+-            )
+-        factors = trapezoid_factors(cfg)
+-        true = [[peak_flow[j] * factors[t] for j in range(m)] for t in range(h)]
+-
+-    if len(true) != h:
+-        raise ConfigError("E1002", f"客流行数应为 {h}，实际 {len(true)}")
+-    for row in true:
+-        if len(row) != m:
+-            raise ConfigError("E1002", f"客流行应含 {m} 列")
+-        if any(v < 0 for v in row):
+-            raise ConfigError("E1002", "客流不能为负")
+-
+-    eta = cfg.scenario.forecast_error_mape
+-    if eta <= 0:
+-        forecast = [[float(v) for v in row] for row in true]
+-    elif cfg.scenario.forecast_error_mode == "curve_shift":
+-        eps = float(np.random.default_rng(seed).uniform(-eta, eta))
+-        forecast = [[max(0.0, v * (1.0 + eps)) for v in row] for row in true]
+-    else:  # per_cell_uniform
+-        rng = np.random.default_rng(seed)
+-        eps = rng.uniform(-eta, eta, size=(h, m))
+-        forecast = [
+-            [max(0.0, true[t][j] * (1.0 + float(eps[t, j]))) for j in range(m)]
+-            for t in range(h)
++                "E1003", "initial.online_per_depot 必须为非负整数且合计等于初始在线数"
++            )
++        return dict(provided), "provided"
++    # 配属比例、最大余数法；缺少初始车底归属时公开该假设。
++    caps = {
++        d.id: d.fleet_size - init["standby_per_depot"].get(d.id, 0) for d in cfg.depots
++    }
++    total = sum(caps.values())
++    if total < a0:
++        raise ConfigError("E2008", "初始在线加待班超过配属")
++    shares = {d: a0 * c / total if total else 0 for d, c in caps.items()}
++    alloc = {d: int(v) for d, v in shares.items()}
++    for d in sorted(caps, key=lambda d: (-(shares[d] - alloc[d]), d))[
++        : a0 - sum(alloc.values())
++    ]:
++        alloc[d] += 1
++    return alloc, "proportional_largest_remainder"
++
++
++def precompute(cfg, topo, demand=None):
++    dt = cfg.scenario.decision_period_min
++    capturn = {x.station: x.capacity_tph for x in cfg.turnbacks}
++    K = {}
++    lengths = {}
++    for r in cfg.routings:
++        sections = [m for m in range(cfg.line.n_sections) if topo.A[r.id][m]]
++        limit = min(
++            cfg.scenario.max_fleet_total,
++            sum(d.fleet_size for d in cfg.depots) - cfg.scenario.n_maint,
++            min(topo.capacity_tph[m] for m in sections) * r.cycle_time_min / 60,
++            capturn[r.terminus] * r.cycle_time_min / 60,
++            capturn[r.origin] * r.cycle_time_min / 60,
++        )
++        K[r.id] = [0] + [
++            a
++            for a in range(
++                cfg.scenario.fleet_step,
++                math.floor(limit + 1e-8) + 1,
++                cfg.scenario.fleet_step,
++            )
++            if a >= cfg.scenario.min_fleet_per_routing
+         ]
+-    return {"true": true, "forecast": forecast}
+-
+-
+-def precompute(cfg: CaseConfig, topo: Topology, demand: list[list[float]]) -> dict[str, Any]:
+-    """把随档位变化的 H/W/V 全部预计算成常数。"""
+-    g = cfg.scenario.fleet_step
+-    a_max = cfg.scenario.max_fleet_total
+-    K = list(range(0, a_max + 1, g))
+-    h = cfg.scenario.horizon_steps
+-
+-    H: dict[tuple[str, int], float] = {}
+-    W: dict[tuple[int, str, int], float] = {}
+-    V: list[float] = []
+-
+-    for r in cfg.routings:
+-        for k_idx, a_k in enumerate(K):
+-            if a_k > 0:
+-                H[(r.id, k_idx)] = r.cycle_time_min / a_k
+-            else:
+-                H[(r.id, k_idx)] = 0.0
+-
+-    route_sections = {
+-        r.id: [m for m in range(cfg.line.n_sections) if topo.A[r.id][m]]
+-        for r in cfg.routings
+-    }
+-
+-    for t in range(1, h + 1):
+-        for r in cfg.routings:
+-            # 区段流是累计断面流，不是上车人数；等待项取该交路覆盖范围内
+-            # 的最高断面流作为客流代表，避免把同一批乘客重复累加。
+-            covered = route_sections[r.id]
+-            route_q = max((demand[t - 1][m] for m in covered), default=0.0)
+-            for k_idx, a_k in enumerate(K):
+-                if a_k > 0:
+-                    W[(t, r.id, k_idx)] = route_q * r.cycle_time_min / (2.0 * a_k)
+-                else:
+-                    # 不开行时无发车间隔；运力缺失由拥挤缺口项 g 承担。
+-                    W[(t, r.id, k_idx)] = 0.0
+-
+-    for a_k in K:
+-        V.append(a_k * cfg.line.total_length_km * cfg.scenario.decision_period_min / 60.0)
+-
++        lengths[r.id] = sum(cfg.line.section_length_km[m] for m in sections)
+     return {
+         "K": K,
+-        "H": H,
+-        "W": W,
+-        "V": V,
+-        "route_sections": route_sections,
+-    }
+-
+-
+-def build_model(
+-    cfg: CaseConfig,
+-    topo: Topology,
+-    const: dict[str, Any],
+-    peak_req: dict[str, Any],
+-) -> tuple[pulp.LpProblem, dict[str, Any]]:
+-    """建立单峰 MILP，逐条落实模型规范 §4 的 C1–C13。"""
++        "lengths": lengths,
++        "V": {
++            (r.id, a): a * 2 * lengths[r.id] / r.cycle_time_min * dt
++            for r in cfg.routings
++            for a in K[r.id]
++        },
++    }
++
++
++def reference_costs(cfg, const, inputs):
++    """所有比较固定同一真值与同一基准；不随预测、τ、窗口或所求方案变化。"""
+     h = cfg.scenario.horizon_steps
+-    n_sections = cfg.line.n_sections
+-    routings = cfg.routings
+-    depots = cfg.depots
+-    K = const["K"]
+-    k_indices = list(range(len(K)))
+-    r_ids = [r.id for r in routings]
+-    d_ids = [d.id for d in depots]
+-    T = list(range(1, h + 1))
+-    M = list(range(1, n_sections + 1))
+-
+     dt = cfg.scenario.decision_period_min
+-    tau_steps: dict[str, int] = {}
+-    for d in depots:
+-        if d.tau_steps is not None:
+-            tau_steps[d.id] = int(d.tau_steps)
+-        elif d.tau_min is not None:
+-            tau_steps[d.id] = int(math.ceil(d.tau_min / dt))
+-        else:
+-            tau_steps[d.id] = 0
+-    u_max_step: dict[str, int] = {
+-        d.id: int(round(d.u_max_tph * dt / 60.0)) for d in depots
+-    }
+-
+-    initial_fleet = peak_req["initial_fleet_per_routing"]
+-    initial_standby = peak_req["initial_standby_per_depot"]
+-    demand = peak_req["demand"]
+-
+-    prob = pulp.LpProblem(f"rail_{cfg.meta.case_id}_{peak_req['peak']}", pulp.LpMinimize)
+-
+-    lam = pulp.LpVariable.dicts("lam", (T, r_ids, k_indices), cat="Binary")
+-    a = pulp.LpVariable.dicts("a", (T, r_ids), lowBound=0, cat="Integer")
+-    w = pulp.LpVariable.dicts("w", (T, r_ids), cat="Binary")
+-    x = pulp.LpVariable.dicts("x", (T, d_ids), lowBound=0, cat="Integer")
+-    u = pulp.LpVariable.dicts("u", (T, d_ids), lowBound=0, cat="Integer")
+-    b = pulp.LpVariable.dicts("b", (T, d_ids), lowBound=0, cat="Integer")
+-    s = pulp.LpVariable.dicts("s", T, lowBound=0, cat="Integer")
+-    z = pulp.LpVariable.dicts("z", T, cat="Binary")
+-    F = pulp.LpVariable.dicts("F", (T, M), lowBound=0, cat="Continuous")
+-    g = pulp.LpVariable.dicts("g", (T, M), lowBound=0, cat="Continuous")
+-
+-    # C1 档位选择唯一性
+-    for t in T:
+-        for r in routings:
+-            prob += pulp.lpSum(lam[t][r.id][k] for k in k_indices) == 1, f"C1_{t}_{r.id}"
+-
+-    # C2 车底数与档位对应
+-    for t in T:
+-        for r in routings:
+-            prob += (
+-                a[t][r.id] == pulp.lpSum(K[k] * lam[t][r.id][k] for k in k_indices),
+-                f"C2_{t}_{r.id}",
+-            )
+-
+-    # C3 交路开行状态与规模耦合
+-    amin = cfg.scenario.min_fleet_per_routing
+-    amax = cfg.scenario.max_fleet_total
+-    for t in T:
+-        for r in routings:
+-            prob += amin * w[t][r.id] <= a[t][r.id], f"C3_lb_{t}_{r.id}"
+-            prob += a[t][r.id] <= amax * w[t][r.id], f"C3_ub_{t}_{r.id}"
+-
+-    # C4 总在线车底数（表达式）
+-    a_total: dict[int, pulp.LpAffineExpression] = {
+-        t: pulp.lpSum(a[t][r.id] for r in routings) for t in T
+-    }
+-    a0_total = sum(int(initial_fleet.get(r.id, 0)) for r in routings)
+-
+-    # C5 净增上线与车底需求耦合
+-    for t in T:
+-        prev = a0_total if t == 1 else a_total[t - 1]
++    fleet = sum(d.fleet_size for d in cfg.depots) - cfg.scenario.n_maint
++    full = [
++        r for r in cfg.routings if r.origin == 1 and r.terminus == cfg.line.n_stations
++    ]
++    reference_route = max(full or cfg.routings, key=lambda r: const["lengths"][r.id])
++    refs = {
++        "wait": max(1.0, sum(sum(row) for row in inputs["true_groups"]) * dt / 60 / 2),
++        "crowd": max(1.0, sum(sum(row) for row in inputs["true"])),
++        "km": max(
++            1.0,
++            fleet
++            * 2
++            * const["lengths"][reference_route.id]
++            / reference_route.cycle_time_min
++            * dt
++            * h,
++        ),
++        "hold": max(1.0, fleet * h),
++    }
++    refs.update(cfg.scenario.normalization)
++    if set(refs) != {"wait", "crowd", "km", "hold"} or any(
++        not math.isfinite(v) or v <= 0 for v in refs.values()
++    ):
++        raise ConfigError(
++            "E1003", "normalization 仅接受 wait/crowd/km/hold 四个正有限数"
++        )
++    return refs
++
++
++def add_wait_cut(prob, waitvar, freq, f, name):
++    # 1/(2F) 在 F=f 的切线；对 F>0 为全局下界，在整数方案的实际频率处相等。
++    prob += waitvar >= 1 / f - freq / (2 * f * f), name
++
++
++def build_model(cfg, topo, const, peak_req):
++    start = peak_req.get("start", 1)
++    end = peak_req.get("end", cfg.scenario.horizon_steps)
++    times = list(range(start, end + 1))
++    rids = [r.id for r in cfg.routings]
++    dids = [d.id for d in cfg.depots]
++    hist = peak_req.get("history", {})
++    tau = effective_tau(cfg)
++    reprep = cfg.scenario.reprep_steps
++    dt = cfg.scenario.decision_period_min
++    refs = peak_req["refs"]
++    init = cfg.scenario.initial[peak_req["peak"]]
++    online0, allocation_source = initial_allocation(cfg, peak_req["peak"])
++    a0 = sum(init["fleet_per_routing"].values())
++    fleet = sum(d.fleet_size for d in cfg.depots) - cfg.scenario.n_maint
++    prob = pulp.LpProblem("rail_dispatch", pulp.LpMinimize)
++    # C1/C2 精确消元：整数档位索引 k 与 a=g*k 一一对应，无需每档一个二元 λ。
++    # 服务组等待由频率割平面表达，车公里线性，所以保留 one-hot 不再有数学用途。
++    level = {
++        t: {
++            r: pulp.LpVariable(
++                f"level_{t}_{r}",
++                lowBound=0,
++                upBound=max(const["K"][r]) // cfg.scenario.fleet_step,
++                cat="Integer",
++            )
++            for r in rids
++        }
++        for t in times
++    }
++    a = {t: {r: cfg.scenario.fleet_step * level[t][r] for r in rids} for t in times}
++    w = pulp.LpVariable.dicts("w", (times, rids), cat="Binary")
++    v = {
++        key: pulp.LpVariable.dicts(
++            key, (times, dids), lowBound=0, upBound=fleet, cat="Integer"
++        )
++        for key in ("x", "u", "b", "s")
++    }
++    z = pulp.LpVariable.dicts("z", times, cat="Binary")
++    direction = pulp.LpVariable.dicts("dispatch_direction", times, cat="Binary")
++    changed = pulp.LpVariable.dicts("changed", (times, rids), cat="Binary")
++    total = {t: pulp.lpSum(a[t].values()) for t in times}
++
++    def previous(key, t, d):
++        if t < 1:
++            return 0
++        return v[key][t][d] if t >= start else hist[key][d][t - 1]
++
++    def past_z(t):
++        return z[t] if t >= start else hist["z"][t - 1]
++
++    for t in times:
++        for r in rids:
++            prob += (
++                a[t][r] >= cfg.scenario.min_fleet_per_routing * w[t][r],
++                f"C3_min_{t}_{r}",
++            )
++            prob += a[t][r] <= max(const["K"][r]) * w[t][r], f"C3_max_{t}_{r}"
++            # C2/C3/C13 encoded exactly by route-specific admissible integer levels.
++            prev = (
++                (1 if init["fleet_per_routing"].get(r, 0) > 0 else 0)
++                if t == 1
++                else w[t - 1][r] if t > start else hist["w"][r][t - 2]
++            )
++            diff = changed[t][r]
++            prob += diff >= w[t][r] - prev
++            prob += diff >= prev - w[t][r]
++            prob += diff <= w[t][r] + prev
++            prob += diff <= 2 - w[t][r] - prev
++            prob += z[t] >= diff
++        prob += z[t] <= pulp.lpSum(changed[t].values()), f"C9_exact_{t}"
++        hold = cfg.scenario.min_routing_hold_steps
+         prob += (
+-            a_total[t] - prev == pulp.lpSum(u[t][d.id] for d in depots) - s[t],
++            pulp.lpSum(past_z(j) for j in range(max(1, t - hold + 1), t + 1)) <= 1,
++            f"C9_window_{t}",
++        )
++        prev_total = (
++            a0 if t == 1 else total[t - 1] if t > start else hist["a_total"][t - 2]
++        )
++        prob += (
++            total[t] - prev_total
++            == pulp.lpSum(v["u"][t].values()) - pulp.lpSum(v["s"][t].values()),
+             f"C5_{t}",
+         )
+-
+-    # C6 时滞库存动态
+-    for t in T:
+-        for d in depots:
+-            prev_b = initial_standby.get(d.id, 0) if t == 1 else b[t - 1][d.id]
+-            p = t - tau_steps[d.id]
+-            wakeup = x[p][d.id] if p >= 1 else 0
+-            prob += (
+-                b[t][d.id] == prev_b + wakeup - u[t][d.id],
+-                f"C6_{t}_{d.id}",
+-            )
+-
+-    # C7 出库能力约束
+-    for t in T:
+-        for d in depots:
+-            prob += u[t][d.id] <= u_max_step[d.id], f"C7_{t}_{d.id}"
+-
+-    # C8 车队总量约束
+-    for d in depots:
+-        prob += pulp.lpSum(x[t][d.id] for t in T) <= d.fleet_size, f"C8_{d.id}"
+-
+-    # C9 交路结构最小保持间隔
+-    w_prev = {r.id: (1 if int(initial_fleet.get(r.id, 0)) > 0 else 0) for r in routings}
+-    for t in T:
+-        for r in routings:
+-            if t == 1:
+-                prev_w = w_prev[r.id]
++        prob += pulp.lpSum(v["s"][t].values()) <= prev_total, f"C5_return_available_{t}"
++        # Homogeneous fleet: no depot-transfer service is specified. Forbid artificial
++        # same-step dispatch/return cycles that move ready stock into a free return pipeline.
++        prob += (
++            pulp.lpSum(v["u"][t].values())
++            <= sum(d.u_max_tph * dt / 60 for d in cfg.depots) * direction[t],
++            f"C5_dispatch_direction_{t}",
++        )
++        prob += (
++            pulp.lpSum(v["s"][t].values()) <= fleet * (1 - direction[t]),
++            f"C5_return_direction_{t}",
++        )
++        prob += total[t] <= min(fleet, cfg.scenario.max_fleet_total), f"C14_{t}"
++        for d in cfg.depots:
++            did = d.id
++            prev_b = (
++                init["standby_per_depot"].get(did, 0)
++                if t == 1
++                else previous("b", t - 1, did)
++            )
++            prob += (
++                v["b"][t][did]
++                == prev_b
++                + previous("x", t - tau[did], did)
++                + previous("s", t - 1 - reprep, did)
++                - v["u"][t][did],
++                f"C6_{t}_{did}",
++            )
++            prob += v["u"][t][did] <= d.u_max_tph * dt / 60, f"C7_{t}_{did}"
++    for d in cfg.depots:
++        quota = d.fleet_size - init["standby_per_depot"].get(d.id, 0) - online0[d.id]
++        used = sum(hist.get("x", {}).get(d.id, []))
++        prob += pulp.lpSum(v["x"][t][d.id] for t in times) <= quota - used, f"C8_{d.id}"
++    past_used = sum(sum(vals) for vals in hist.get("x", {}).values())
++    prob += (
++        pulp.lpSum(v["x"][t][d] for t in times for d in dids)
++        <= fleet - a0 - sum(init["standby_per_depot"].values()) - past_used,
++        "C8_available_fleet",
++    )
++    # C10 duplicate section rows are retained as cheap expressions; bounds are deduplicated.
++    F = {
++        t: {
++            m
++            + 1: pulp.lpSum(
++                topo.A[r.id][m] * 60 / r.cycle_time_min * a[t][r.id]
++                for r in cfg.routings
++            )
++            for m in range(cfg.line.n_sections)
++        }
++        for t in times
++    }
++    for t in times:
++        seen = set()
++        for m in range(cfg.line.n_sections):
++            key = (tuple(topo.A[r][m] for r in rids), topo.capacity_tph[m])
++            if key not in seen:
++                prob += F[t][m + 1] <= topo.capacity_tph[m], f"C10_{t}_{m+1}"
++            seen.add(key)
++        # C15 both endpoints, shared physical turnback station aggregated.
++        for tb in cfg.turnbacks:
++            prob += (
++                pulp.lpSum(
++                    60 / r.cycle_time_min * a[t][r.id]
++                    for r in cfg.routings
++                    if tb.station in (r.origin, r.terminus)
++                )
++                <= tb.capacity_tph,
++                f"C15_{t}_{tb.station}",
++            )
++    g1 = pulp.LpVariable.dicts(
++        "g1", (times, list(range(1, cfg.line.n_sections + 1))), lowBound=0
++    )
++    g2 = pulp.LpVariable.dicts(
++        "g2", (times, list(range(1, cfg.line.n_sections + 1))), lowBound=0
++    )
++    rho2 = (
++        cfg.scenario.crowding_rho_upper
++        or cfg.line.capacity_max_pax / cfg.line.capacity_pax
++    )
++    for t in times:
++        for m in F[t]:
++            prob += (
++                g1[t][m]
++                >= peak_req["demand"][t - 1][m - 1]
++                - cfg.scenario.crowding_rho_lower * cfg.line.capacity_pax * F[t][m],
++                f"C11a_{t}_{m}",
++            )
++            prob += (
++                g2[t][m]
++                >= peak_req["demand"][t - 1][m - 1]
++                - rho2 * cfg.line.capacity_pax * F[t][m],
++                f"C11b_{t}_{m}",
++            )
++    waits = {}
++    wait_parts = []
++    cycles = {r.id: r.cycle_time_min for r in cfg.routings}
++    for t in times:
++        for i, group in enumerate(peak_req["groups"]):
++            qg = peak_req["group_demand"][t - 1][i]
++            if qg <= 0:
++                continue
++            freq = pulp.lpSum(60 / cycles[r] * a[t][r] for r in group["routes"])
++            minfreq = min(
++                60 / cycles[r] * min((k for k in const["K"][r] if k), default=fleet + 1)
++                for r in group["routes"]
++            )
++            maxfreq = sum(60 / cycles[r] * max(const["K"][r]) for r in group["routes"])
++            prob += freq >= minfreq, f"service_{t}_{i}"
++            wait = pulp.LpVariable(f"wait_{t}_{i}", lowBound=0)
++            knots = {minfreq, maxfreq}
++            # Exact knots for single-route groups; geometric initial cuts for combined frequencies.
++            if len(group["routes"]) == 1:
++                r = group["routes"][0]
++                knots.update(60 * k / cycles[r] for k in const["K"][r] if k)
+             else:
+-                prev_w = w[t - 1][r.id]
+-            prob += z[t] >= w[t][r.id] - prev_w, f"C9a_{t}_{r.id}"
+-            prob += z[t] >= prev_w - w[t][r.id], f"C9b_{t}_{r.id}"
+-
+-    delta_min = cfg.scenario.min_routing_hold_steps
+-    for start in T:
+-        end = min(h, start + delta_min - 1)
+-        prob += pulp.lpSum(z[t] for t in range(start, end + 1)) <= 1, f"C9_window_{start}"
+-
+-    # C10 区段通过能力
+-    for t in T:
+-        for m in M:
+-            flow = pulp.lpSum(
+-                topo.A[r.id][m - 1] * 60.0 * a[t][r.id] / r.cycle_time_min
+-                for r in routings
+-            )
+-            prob += F[t][m] == flow, f"C10a_{t}_{m}"
+-            prob += F[t][m] <= topo.capacity_tph[m - 1], f"C10b_{t}_{m}"
+-
+-    # C11 运力缺口
+-    rho_upper = cfg.scenario.crowding_rho_upper
+-    if rho_upper is None:
+-        rho_upper = cfg.line.capacity_max_pax / cfg.line.capacity_pax
+-    for t in T:
+-        for m in M:
+-            prob += (
+-                g[t][m] >= demand[t - 1][m - 1] - rho_upper * cfg.line.capacity_pax * F[t][m],
+-                f"C11a_{t}_{m}",
+-            )
+-            # g 的 lowerBound=0 已实现 C11b
+-
+-    # 目标函数：乘客等待 + 拥挤缺口 + 车公里 + 待班成本
+-    weights = cfg.scenario.weights
+-    hold_cost = cfg.scenario.hold_cost if cfg.scenario.hold_cost is not None else 0.0
+-    wait_obj = pulp.lpSum(
+-        const["W"][(t, r.id, k)] * lam[t][r.id][k]
+-        for t in T
+-        for r in routings
+-        for k in k_indices
+-    )
+-    crowd_obj = pulp.lpSum(g[t][m] for t in T for m in M)
+-    km_obj = pulp.lpSum(
+-        const["V"][k] * lam[t][r.id][k]
+-        for t in T
+-        for r in routings
+-        for k in k_indices
+-    )
+-    hold_obj = pulp.lpSum(b[t][d.id] for t in T for d in depots)
+-    prob += (
+-        weights["alpha"] * wait_obj
+-        + weights["beta"] * crowd_obj
+-        + weights["gamma"] * km_obj
+-        + weights["delta"] * hold_cost * hold_obj,
+-        "objective",
+-    )
+-
+-    vars_ = {
+-        "lam": lam,
+-        "a": a,
+-        "w": w,
+-        "x": x,
+-        "u": u,
+-        "b": b,
+-        "s": s,
+-        "z": z,
+-        "F": F,
+-        "g": g,
+-    }
+-    return prob, vars_
+-
+-
+-def apply_warm_start(
+-    vars_: dict[str, Any],
+-    cfg: CaseConfig,
+-    topo: Topology,
+-    peak_req: dict[str, Any],
+-) -> None:
+-    """给 CBC 一个结构合理的可行 MIP start，显著减少 τ>0 时的分支搜索。
+-
+-    方案本身不参与优化，只作为初始上界；CBC 仍会继续求全局最优。
+-    """
+-    h = cfg.scenario.horizon_steps
+-    routings = cfg.routings
+-    depots = cfg.depots
+-
+-    peak = peak_req.get("peak", cfg.scenario.peaks[0])
+-    target = cfg.scenario.target_peak_plan.get(peak, {})
+-    initial_fleet = peak_req["initial_fleet_per_routing"]
+-    dt = cfg.scenario.decision_period_min
+-
+-    tau_steps = {}
+-    u_cap = {}
+-    for d in depots:
+-        if d.tau_steps is not None:
+-            tau_steps[d.id] = int(d.tau_steps)
+-        elif d.tau_min is not None:
+-            tau_steps[d.id] = int(math.ceil(d.tau_min / dt))
+-        else:
+-            tau_steps[d.id] = 0
+-        u_cap[d.id] = int(round(d.u_max_tph * dt / 60.0))
+-
+-    tau_bar = max(tau_steps.values(), default=0)
+-    initial_total = sum(int(initial_fleet.get(r.id, 0)) for r in routings)
+-    plateau_total = sum(int(target.get(r.id, 0)) for r in routings)
+-    if plateau_total <= 0:
+-        plateau_total = initial_total
+-    u_cap_total = sum(u_cap.values())
+-    if u_cap_total <= 0:
+-        u_cap_total = max(1, plateau_total - initial_total)
+-
+-    a_plan: list[dict[str, int]] = []
+-    w_plan: list[dict[str, int]] = []
+-    a_total_plan: list[int] = []
+-    current_total = initial_total
+-    for t in range(1, h + 1):
+-        if t <= tau_bar:
+-            total = initial_total
+-        else:
+-            current_total = min(plateau_total, current_total + u_cap_total)
+-            total = current_total
+-        a_total_plan.append(total)
+-        alloc = _allocate_routes(cfg, total, initial_fleet, target)
+-        a_plan.append(alloc)
+-        w_plan.append({r.id: (1 if alloc.get(r.id, 0) > 0 else 0) for r in routings})
+-
+-    for t_idx, t in enumerate(range(1, h + 1)):
+-        alloc = a_plan[t_idx]
+-        for r in routings:
+-            val = alloc.get(r.id, 0)
+-            vars_["a"][t][r.id].setInitialValue(val)
+-            vars_["w"][t][r.id].setInitialValue(1 if val > 0 else 0)
+-            for k_idx, k_value in enumerate(range(0, cfg.scenario.max_fleet_total + 1, cfg.scenario.fleet_step)):
+-                vars_["lam"][t][r.id][k_idx].setInitialValue(1 if k_value == val else 0)
+-
+-    # 单调爬坡方案：不产生回段。
+-    for t in range(1, h + 1):
+-        vars_["s"][t].setInitialValue(0)
+-        prev_total = initial_total if t == 1 else a_total_plan[t - 2]
+-        delta = max(0, a_total_plan[t - 1] - prev_total)
+-        remaining = delta
+-        for d in depots:
+-            u_val = min(remaining, u_cap[d.id])
+-            vars_["u"][t][d.id].setInitialValue(u_val)
+-            p = t - tau_steps[d.id]
+-            if p >= 1 and u_val > 0:
+-                vars_["x"][p][d.id].setInitialValue(u_val)
+-            remaining -= u_val
+-
+-    for d in depots:
+-        for t in range(1, h + 1):
+-            vars_["b"][t][d.id].setInitialValue(0)
+-
+-    prev_w = {r.id: (1 if int(initial_fleet.get(r.id, 0)) > 0 else 0) for r in routings}
+-    for t_idx, t in enumerate(range(1, h + 1)):
+-        for r in routings:
+-            cur_w = w_plan[t_idx].get(r.id, 0)
+-            vars_["z"][t].setInitialValue(1 if cur_w != prev_w[r.id] else 0)
+-            prev_w[r.id] = cur_w
+-
+-    for t in range(1, h + 1):
+-        for m in range(1, cfg.line.n_sections + 1):
+-            flow = sum(
+-                topo.A[r.id][m - 1] * 60.0 * a_plan[t - 1].get(r.id, 0) / r.cycle_time_min
+-                for r in routings
+-            )
+-            vars_["F"][t][m].setInitialValue(flow)
+-            rho_upper = cfg.scenario.crowding_rho_upper
+-            if rho_upper is None:
+-                rho_upper = cfg.line.capacity_max_pax / cfg.line.capacity_pax
+-            gap = max(
+-                0.0,
+-                peak_req["demand"][t - 1][m - 1] - rho_upper * cfg.line.capacity_pax * flow,
+-            )
+-            vars_["g"][t][m].setInitialValue(gap)
+-
+-
+-def _allocate_routes(
+-    cfg: CaseConfig,
+-    total: int,
+-    initial_fleet: dict[str, int],
+-    target: dict[str, int],
+-) -> dict[str, int]:
+-    """把总在线车底数分配到各交路，结果始终满足 C3 与档位约束。"""
+-    g = cfg.scenario.fleet_step
+-    alloc = {r.id: int(initial_fleet.get(r.id, 0)) for r in cfg.routings}
+-    initial_total = sum(alloc.values())
+-    if total == initial_total:
+-        return alloc
+-
+-    plateau_total = sum(int(target.get(r.id, 0)) for r in cfg.routings)
+-    if total >= plateau_total:
+-        return {r.id: int(target.get(r.id, 0)) for r in cfg.routings}
+-
+-    remaining = total - initial_total
+-    if remaining < 0:
+-        remaining = 0
+-    guard = 0
+-    while remaining > 0 and guard < 10000:
+-        guard += 1
+-        progressed = False
+-        for r in cfg.routings:
+-            if remaining <= 0:
+-                break
+-            cap = int(target.get(r.id, 0))
+-            step = cfg.scenario.min_fleet_per_routing if alloc[r.id] == 0 else g
+-            if step <= 0:
+-                step = g
+-            if alloc[r.id] + step <= cap and remaining >= step:
+-                alloc[r.id] += step
+-                remaining -= step
+-                progressed = True
+-        if not progressed:
+-            break
+-    # 若仍有剩余，依次加到未达上界的交路上。
+-    for r in cfg.routings:
+-        if remaining <= 0:
+-            break
+-        step = cfg.scenario.min_fleet_per_routing if alloc[r.id] == 0 else g
+-        if step <= 0:
+-            step = g
+-        alloc[r.id] += step
+-        remaining -= step
+-    return alloc
++                cut_intervals = max(8, 2 * len(const["K"][group["routes"][0]]))
++                knots.update(
++                    minfreq * (maxfreq / minfreq) ** (j / cut_intervals)
++                    for j in range(cut_intervals + 1)
++                )
++            for j, f in enumerate(sorted(knots)):
++                add_wait_cut(prob, wait, freq, f, f"wait_cut_{t}_{i}_{j}")
++            waits[(t, i)] = (wait, freq, qg * dt / 60)
++            wait_parts.append(qg * dt / 60 * wait)
++    wait_obj = pulp.lpSum(wait_parts)
++    crowd1 = pulp.lpSum(g1[t][m] for t in times for m in F[t])
++    crowd2 = pulp.lpSum(g2[t][m] for t in times for m in F[t])
++    km = pulp.lpSum(
++        a[t][r.id] * 2 * const["lengths"][r.id] / r.cycle_time_min * dt
++        for t in times
++        for r in cfg.routings
++    )
++    hold = pulp.lpSum(
++        v["b"][t][d] + pulp.lpSum(previous("x", t - j, d) for j in range(tau[d]))
++        for t in times
++        for d in dids
++    )
++    wt = cfg.scenario.weights
++    objective = (
++        wt["alpha"] * wait_obj / refs["wait"]
++        + (wt["beta1"] * crowd1 + wt["beta2"] * crowd2) / refs["crowd"]
++        + wt["gamma"] * km / refs["km"]
++        + wt["delta"] * cfg.scenario.hold_cost * hold / refs["hold"]
++    )
++    prob += objective * 10000
++    prob.objective_scale = 10000
++    v.update(
++        {
++            "a": a,
++            "w": w,
++            "z": z,
++            "F": F,
++            "g1": g1,
++            "g2": g2,
++            "level": level,
++            "waits": waits,
++            "objective": objective,
++            "times": times,
++            "wait_weight": wt["alpha"] / refs["wait"],
++            "online0": online0,
++            "allocation_source": allocation_source,
++        }
++    )
++    return prob, v
++
++
++def apply_warm_start(*args, **kwargs):
++    """保留旧接口；不再提交原实现中可能违反库存/档位的伪可行热启动。"""
+--- original/engine/solve.py
++++ improved/engine/solve.py
+@@ -1,18 +1,15 @@
+-# -*- coding: utf-8 -*-
+-"""CBC 求解封装。
+-
+-对应接口契约 §5.4：timeLimit=180、msg=0、threads=1。
+-"""
++"""CBC 调用、可行性复核与服务组候车割平面收敛证书。"""
+ 
+ from __future__ import annotations
+-
++import math
+ import os
++import re
+ import subprocess
+ import tempfile
+ import time
+ from dataclasses import dataclass
+-
+ import pulp
++from .specs import SolveError
+ 
+ 
+ @dataclass
+@@ -24,118 +21,247 @@
+     variables: int
+     constraints: int
+     solve_time_s: float
+-
+-
+-def solve(prob: pulp.LpProblem, time_limit_s: int = 180, warm_start: bool = False) -> SolveResult:
+-    started = time.perf_counter()
+-    time_limit_s = max(1, int(time_limit_s))
+-    cbc_path = pulp.PULP_CBC_CMD().path
+-
++    lower_bound: float | None = None
++    feasible: bool = False
++    iterations: int = 1
++
++
++def feasible(prob, tol=1e-5):
++    for v in prob.variables():
++        x = v.value()
++        if x is None or not math.isfinite(x):
++            return False
++        if v.lowBound is not None and x < v.lowBound - tol:
++            return False
++        if v.upBound is not None and x > v.upBound + tol:
++            return False
++        if v.cat == pulp.LpInteger and abs(x - round(x)) > tol:
++            return False
++    for c in prob.constraints.values():
++        residual = c.value()
++        # CBC solution text uses limited digits; allow relative numerical noise.
++        scale = max(
++            1.0, abs(c.constant), sum(abs(coef * v.value()) for v, coef in c.items())
++        )
++        bound = max(tol, 1e-7 * scale)
++        if c.sense == 0 and abs(residual) > bound:
++            return False
++        if c.sense == -1 and residual > bound:
++            return False
++        if c.sense == 1 and residual < -bound:
++            return False
++    return True
++
++
++def solve(prob, time_limit_s=180, warm_start=False):
++    start = time.perf_counter()
++    scale = getattr(prob, "objective_scale", 1.0)
++    cbc = pulp.PULP_CBC_CMD()
++    if not cbc.available():
++        raise SolveError("E3003", "CBC 不可用；安装 requirements.txt 指定 PuLP 版本")
+     with tempfile.TemporaryDirectory(prefix="rail_cbc_") as tmp:
+-        mps_path = os.path.join(tmp, "model.mps")
+-        sol_path = os.path.join(tmp, "model.sol")
+-        mst_path = os.path.join(tmp, "model.mst")
+-
+-        vs, variables_names, constraints_names, objective_name = prob.writeMPS(
+-            mps_path, rename=1
+-        )
+-
+-        args = [cbc_path, mps_path]
+-        if prob.sense == pulp.LpMaximize:
+-            args.append("-max")
+-        if warm_start:
+-            _write_mst(mst_path, vs, variables_names)
+-            args += ["-mips", mst_path]
+-        args += [
++        mps = os.path.join(tmp, "model.mps")
++        sol = os.path.join(tmp, "model.sol")
++        vs, vn, cn, on = prob.writeMPS(mps, rename=1)
++        mip_args = []
++        if warm_start and feasible(prob):
++            mst = os.path.join(tmp, "start.mst")
++            with open(mst, "w", encoding="utf-8") as stream:
++                stream.write("Stopped on time - objective value 0\n")
++                for i, var in enumerate(vs):
++                    stream.write(f"{i:7d} {vn[var.name]} {var.value():.16g} 0\n")
++            mip_args = ["-mips", mst]
++        args = [
++            cbc.path,
++            mps,
++            *mip_args,
+             "-sec",
+-            str(time_limit_s),
++            str(max(0.01, float(time_limit_s))),
+             "-threads",
++            "0",
++            "-randomSeed",
+             "1",
++            "-randomCbcSeed",
++            "1",
++            "-ratio",
++            "0",
+             "-timeMode",
+             "elapsed",
+             "-solve",
+             "-printingOptions",
+             "all",
+             "-solution",
+-            sol_path,
++            sol,
+         ]
+-
+         try:
+-            subprocess.run(
++            process = subprocess.run(
+                 args,
+                 capture_output=True,
+-                check=False,
+-                timeout=time_limit_s + 10,
+-            )
+-        except subprocess.TimeoutExpired:
++                text=True,
++                errors="replace",
++                timeout=max(0.01, time_limit_s) + 5,
++                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
++            )
++        except subprocess.TimeoutExpired as exc:
++            if os.environ.get("RAIL_DEBUG_DIR"):
++                from pathlib import Path
++
++                out = Path(os.environ["RAIL_DEBUG_DIR"])
++                out.mkdir(parents=True, exist_ok=True)
++                (out / "cbc_timeout.log").write_bytes(exc.stdout or b"")
+             return SolveResult(
+-                name="CBC",
+-                status="timeout",
+-                objective=None,
+-                gap=None,
+-                variables=prob.numVariables(),
+-                constraints=prob.numConstraints(),
+-                solve_time_s=time.perf_counter() - started,
+-            )
+-
+-        if not os.path.exists(sol_path):
++                "CBC",
++                "timeout",
++                None,
++                None,
++                prob.numVariables(),
++                prob.numConstraints(),
++                time.perf_counter() - start,
++            )
++        if not os.path.exists(sol):
++            raise SolveError(
++                "E3003",
++                f"CBC 未生成解文件，退出码 {process.returncode}：{process.stderr[-500:]}",
++            )
++        with open(sol, encoding="utf-8") as stream:
++            header = stream.readline().lower()
++        sc, values, rc, pi, sl, ss = cbc.readsol_MPS(sol, prob, vs, vn, cn, on)
++        prob.assignVarsVals(values)
++        prob.assignStatus(sc, ss)
++        ok = feasible(prob) and "no integer solution" not in header
++        if os.environ.get("RAIL_DEBUG_DIR"):
++            from pathlib import Path
++
++            out = Path(os.environ["RAIL_DEBUG_DIR"])
++            out.mkdir(parents=True, exist_ok=True)
++            (out / "cbc.log").write_text(process.stdout, encoding="utf-8")
++            (out / "cbc.sol").write_text(Path(sol).read_text(), encoding="utf-8")
++            checks = []
++            for c in prob.constraints.values():
++                value = c.value()
++                scale_c = max(
++                    1.0,
++                    abs(c.constant),
++                    sum(abs(coef * v.value()) for v, coef in c.items()),
++                )
++                tolerance = max(1e-5, 1e-7 * scale_c)
++                if (
++                    (c.sense == 0 and abs(value) > tolerance)
++                    or (c.sense == -1 and value > tolerance)
++                    or (c.sense == 1 and value < -tolerance)
++                ):
++                    checks.append((c.name, value, tolerance))
++            (out / "residuals.txt").write_text(str(checks), encoding="utf-8")
++        optimal = header.startswith("optimal") and ss == pulp.LpSolutionOptimal
++        status = (
++            "optimal"
++            if optimal and ok
++            else (
++                "infeasible"
++                if "infeasible" in header
++                else "timeout" if ok else "not_solved"
++            )
++        )
++        obj = float(pulp.value(prob.objective)) / scale if ok else None
++        lb = None
++        match = re.search(r"Lower bound:\s*([-+0-9.eE]+)", process.stdout)
++        if optimal:
++            lb = obj
++        elif match:
++            lb = float(match.group(1)) / scale
++        gap = (
++            max(0.0, (obj - lb) / max(abs(obj), 0.000000000001))
++            if obj is not None and lb is not None
++            else None
++        )
++        return SolveResult(
++            "CBC",
++            status,
++            obj,
++            gap,
++            prob.numVariables(),
++            prob.numConstraints(),
++            time.perf_counter() - start,
++            lb,
++            ok,
++        )
++
++
++def solve_exact(prob, variables, time_limit_s=180):
++    from .model_core import add_wait_cut
++
++    began = time.perf_counter()
++    best = None
++    best_values = None
++    lower = None
++    iteration = 0
++    while time.perf_counter() - began < time_limit_s:
++        iteration += 1
++        result = solve(
++            prob,
++            max(0.01, time_limit_s - (time.perf_counter() - began)),
++            warm_start=iteration > 1,
++        )
++        if result.status == "infeasible":
++            return result
++        if result.lower_bound is not None:
++            lower = max(lower if lower is not None else -math.inf, result.lower_bound)
++        if not result.feasible:
++            break
++        error = 0.0
++        missing = []
++        for key, (wait, freq, coeff) in variables["waits"].items():
++            f = float(pulp.value(freq))
++            exact = 1 / (2 * f)
++            delta = max(0.0, exact - float(wait.value()))
++            error += variables["wait_weight"] * coeff * delta
++            if delta > 1e-10:
++                missing.append((key, wait, freq, f))
++        upper = result.objective + error
++        if best is None or upper < best:
++            best = upper
++            best_values = {v.name: v.value() for v in prob.variables()}
++        gap = (
++            max(0.0, (best - lower) / max(abs(best), 0.000000000001))
++            if lower is not None
++            else None
++        )
++        if lower is not None and best - lower <= 1e-8 * max(1.0, abs(best)):
++            prob.assignVarsVals(best_values)
+             return SolveResult(
+-                name="CBC",
+-                status="not_solved",
+-                objective=None,
+-                gap=None,
+-                variables=prob.numVariables(),
+-                constraints=prob.numConstraints(),
+-                solve_time_s=time.perf_counter() - started,
+-            )
+-
+-        solver = pulp.PULP_CBC_CMD()
+-        status_code, values, reduced_costs, shadow_prices, slacks, sol_status = solver.readsol_MPS(
+-            sol_path, prob, vs, variables_names, constraints_names, objective_name
+-        )
+-        prob.assignVarsVals(values)
+-        prob.assignVarsDj(reduced_costs)
+-        prob.assignConsPi(shadow_prices)
+-        prob.assignConsSlack(slacks, activity=True)
+-        prob.assignStatus(status_code, sol_status)
+-
+-    elapsed = time.perf_counter() - started
+-    raw_status = pulp.LpStatus[prob.status]
+-    if prob.status == pulp.LpStatusOptimal:
+-        status = "optimal"
+-    elif prob.status == pulp.LpStatusInfeasible:
+-        status = "infeasible"
+-    elif elapsed >= time_limit_s:
+-        status = "timeout"
+-    else:
+-        status = "not_solved"
+-
+-    objective = (
+-        float(pulp.value(prob.objective))
+-        if prob.objective is not None and pulp.value(prob.objective) is not None
++                "CBC",
++                "optimal",
++                best,
++                gap,
++                prob.numVariables(),
++                prob.numConstraints(),
++                time.perf_counter() - began,
++                lower,
++                True,
++                iteration,
++            )
++        if result.status != "optimal" or not missing:
++            break
++        for (t, g), wait, freq, f in missing:
++            add_wait_cut(prob, wait, freq, f, f"refine_{iteration}_{t}_{g}")
++        for wait, freq, _ in variables["waits"].values():
++            wait.setInitialValue(1 / (2 * float(pulp.value(freq))))
++    if best_values is not None:
++        prob.assignVarsVals(best_values)
++    gap = (
++        max(0.0, (best - lower) / max(abs(best), 0.000000000001))
++        if best is not None and lower is not None
+         else None
+     )
+     return SolveResult(
+-        name="CBC",
+-        status=status,
+-        objective=objective,
+-        gap=None,
+-        variables=prob.numVariables(),
+-        constraints=prob.numConstraints(),
+-        solve_time_s=elapsed,
++        "CBC",
++        "timeout" if best is not None else "not_solved",
++        best,
++        gap,
++        prob.numVariables(),
++        prob.numConstraints(),
++        time.perf_counter() - began,
++        lower,
++        best is not None,
++        iteration,
+     )
+-
+-
+-def _write_mst(
+-    path: str,
+-    variables: list[pulp.LpVariable],
+-    variables_names: dict[str, str],
+-) -> None:
+-    """按 CBC 接受的 solution 格式写 MIP start。"""
+-    lines = ["Stopped on time - objective value 0\n"]
+-    for i, var in enumerate(variables):
+-        value = var.value() if var.value() is not None else 0.0
+-        renamed = variables_names[var.name]
+-        lines.append(f"{i:>7} {renamed} {float(value):>15} {0:>23}\n")
+-    with open(path, "w", encoding="utf-8") as fh:
+-        fh.writelines(lines)
+--- original/engine/specs.py
++++ improved/engine/specs.py
+@@ -11,6 +11,7 @@
+ 
+ import copy
+ import json
++import math
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Any
+@@ -47,14 +48,20 @@
+ 
+ def _as_float(value: Any, name: str) -> float:
+     try:
+-        return float(value)
++        v = float(value)
++        if not math.isfinite(v):
++            raise ValueError("not finite")
++        return v
+     except (TypeError, ValueError) as exc:
+         raise ConfigError("E1003", f"字段 {name} 必须为数值，实际为 {value!r}") from exc
+ 
+ 
+ def _as_int(value: Any, name: str) -> int:
+     try:
+-        return int(value)
++        v = int(value)
++        if isinstance(value, bool) or float(value) != v:
++            raise ValueError("not an integer")
++        return v
+     except (TypeError, ValueError) as exc:
+         raise ConfigError("E1003", f"字段 {name} 必须为整数，实际为 {value!r}") from exc
+ 
+@@ -83,7 +90,7 @@
+     cars_per_train: int
+     capacity_pax: int
+     capacity_max_pax: int
+-    min_headway_s: dict[str, float]
++    min_headway_s: dict[str, Any]
+     stand_density_nominal: float = 6.0
+     stand_density_max: float = 9.0
+ 
+@@ -147,6 +154,10 @@
+     weights: dict[str, float]
+     hold_cost: float | None
+     initial: dict[str, dict[str, Any]]
++    reprep_steps: int = 0
++    b_init_total: int | None = None
++    n_maint: int = 0
++    normalization: dict[str, float] = field(default_factory=dict)
+     crowding_rho_lower: float = 1.0
+     crowding_rho_upper: float | None = None
+ 
+@@ -157,8 +168,10 @@
+     source: str = "inline"
+     calibration: str = ""
+     profile: str = "trapezoid"
+-    profile_params: dict[str, int] = field(default_factory=dict)
++    profile_params: dict[str, Any] = field(default_factory=dict)
+     path: str | None = None
++    service_groups: list[dict[str, Any]] = field(default_factory=list)
++    group_flow_pax_per_h: dict[str, list[list[float]]] = field(default_factory=dict)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -209,7 +222,31 @@
+         return cls.from_dict(raw, base_dir=p.parent)
+ 
+     @classmethod
+-    def from_dict(cls, raw: dict[str, Any], base_dir: Path | None = None) -> "CaseConfig":
++    def from_dict(cls, raw, base_dir=None):
++        try:
++
++            def numbers(obj):
++                if isinstance(obj, dict):
++                    for k, v in obj.items():
++                        if not k.startswith("_"):
++                            numbers(v)
++                elif isinstance(obj, list):
++                    for v in obj:
++                        numbers(v)
++                elif isinstance(obj, float) and not math.isfinite(obj):
++                    raise ConfigError("E1003", "配置含 NaN 或 Infinity")
++
++            numbers(raw)
++            return cls._from_dict(raw, base_dir)
++        except ConfigError:
++            raise
++        except (TypeError, ValueError, KeyError, AttributeError, OverflowError) as exc:
++            raise ConfigError("E1003", f"配置字段格式不正确：{exc}") from exc
++
++    @classmethod
++    def _from_dict(
++        cls, raw: dict[str, Any], base_dir: Path | None = None
++    ) -> "CaseConfig":
+         if not isinstance(raw, dict):
+             raise ConfigError("E1003", "配置顶层必须是 JSON 对象")
+ 
+@@ -275,16 +312,27 @@
+         ):
+             vals = line_raw[key]
+             if not isinstance(vals, list) or len(vals) != expect:
+-                raise _length("line", key, expect, len(vals) if isinstance(vals, list) else 0)
+-        if not isinstance(line_raw["dwell_time_s"], list) or len(line_raw["dwell_time_s"]) != n_st:
++                raise _length(
++                    "line", key, expect, len(vals) if isinstance(vals, list) else 0
++                )
++        if (
++            not isinstance(line_raw["dwell_time_s"], list)
++            or len(line_raw["dwell_time_s"]) != n_st
++        ):
+             raise _length(
+                 "line",
+                 "dwell_time_s",
+                 n_st,
+-                len(line_raw["dwell_time_s"]) if isinstance(line_raw["dwell_time_s"], list) else 0,
++                (
++                    len(line_raw["dwell_time_s"])
++                    if isinstance(line_raw["dwell_time_s"], list)
++                    else 0
++                ),
+             )
+         if not isinstance(line_raw["min_headway_s"], dict):
+-            raise ConfigError("E1003", "line.min_headway_s 必须包含 shared 与 exclusive")
++            raise ConfigError(
++                "E1003", "line.min_headway_s 必须包含 shared 与 exclusive"
++            )
+         for key in ("shared", "exclusive"):
+             if key not in line_raw["min_headway_s"]:
+                 raise _missing("line.min_headway_s", key)
+@@ -292,26 +340,41 @@
+         line = LineSpec(
+             stations=stations,
+             section_length_km=[float(v) for v in line_raw["section_length_km"]],
+-            section_speed_limit_kmh=[float(v) for v in line_raw["section_speed_limit_kmh"]],
++            section_speed_limit_kmh=[
++                float(v) for v in line_raw["section_speed_limit_kmh"]
++            ],
+             dwell_time_s=[float(v) for v in line_raw["dwell_time_s"]],
+             run_time_min=[float(v) for v in line_raw["run_time_min"]],
+-            total_length_km=_as_float(line_raw["total_length_km"], "line.total_length_km"),
+-            design_speed_kmh=_as_float(line_raw["design_speed_kmh"], "line.design_speed_kmh"),
++            total_length_km=_as_float(
++                line_raw["total_length_km"], "line.total_length_km"
++            ),
++            design_speed_kmh=_as_float(
++                line_raw["design_speed_kmh"], "line.design_speed_kmh"
++            ),
+             max_operating_speed_kmh=_as_float(
+                 line_raw["max_operating_speed_kmh"], "line.max_operating_speed_kmh"
+             ),
+             train_type=str(line_raw["train_type"]),
+             cars_per_train=_as_int(line_raw["cars_per_train"], "line.cars_per_train"),
+             capacity_pax=_as_int(line_raw["capacity_pax"], "line.capacity_pax"),
+-            capacity_max_pax=_as_int(line_raw["capacity_max_pax"], "line.capacity_max_pax"),
+-            min_headway_s={k: float(v) for k, v in line_raw["min_headway_s"].items()},
++            capacity_max_pax=_as_int(
++                line_raw["capacity_max_pax"], "line.capacity_max_pax"
++            ),
++            min_headway_s=copy.deepcopy(line_raw["min_headway_s"]),
+             stand_density_nominal=float(line_raw.get("stand_density_nominal", 6.0)),
+             stand_density_max=float(line_raw.get("stand_density_max", 9.0)),
+         )
+ 
+         routings = []
+         for i, r_raw in enumerate(raw["routings"]):
+-            for key in ("id", "name", "origin", "terminus", "run_time_min", "cycle_time_min"):
++            for key in (
++                "id",
++                "name",
++                "origin",
++                "terminus",
++                "run_time_min",
++                "cycle_time_min",
++            ):
+                 if key not in r_raw:
+                     raise _missing(f"routings[{i}]", key)
+             origin = _as_int(r_raw["origin"], f"routings[{i}].origin")
+@@ -327,7 +390,9 @@
+                     name=str(r_raw["name"]),
+                     origin=origin,
+                     terminus=terminus,
+-                    run_time_min=_as_float(r_raw["run_time_min"], f"routings[{i}].run_time_min"),
++                    run_time_min=_as_float(
++                        r_raw["run_time_min"], f"routings[{i}].run_time_min"
++                    ),
+                     cycle_time_min=_as_float(
+                         r_raw["cycle_time_min"], f"routings[{i}].cycle_time_min"
+                     ),
+@@ -345,7 +410,9 @@
+                     station=_as_int(t_raw["station"], f"turnbacks[{i}].station"),
+                     name=str(t_raw["name"]),
+                     type=str(t_raw["type"]),
+-                    min_time_s=_as_float(t_raw["min_time_s"], f"turnbacks[{i}].min_time_s"),
++                    min_time_s=_as_float(
++                        t_raw["min_time_s"], f"turnbacks[{i}].min_time_s"
++                    ),
+                     capacity_tph=_as_float(
+                         t_raw["capacity_tph"], f"turnbacks[{i}].capacity_tph"
+                     ),
+@@ -375,10 +442,14 @@
+                     name=str(d_raw["name"]),
+                     station=_as_int(d_raw["station"], f"depots[{i}].station"),
+                     tau_min=(
+-                        None if d_raw.get("tau_min") is None else float(d_raw.get("tau_min"))
++                        None
++                        if d_raw.get("tau_min") is None
++                        else float(d_raw.get("tau_min"))
+                     ),
+                     tau_steps=(
+-                        None if d_raw.get("tau_steps") is None else int(d_raw.get("tau_steps"))
++                        None
++                        if d_raw.get("tau_steps") is None
++                        else _as_int(d_raw.get("tau_steps"), "tau_steps")
+                     ),
+                     u_max_tph=u_max,
+                     fleet_size=_as_int(d_raw["fleet_size"], f"depots[{i}].fleet_size"),
+@@ -411,35 +482,53 @@
+ 
+         scenario = Scenario(
+             decision_period_min=float(sc_raw["decision_period_min"]),
+-            horizon_steps=int(sc_raw["horizon_steps"]),
++            horizon_steps=_as_int(sc_raw["horizon_steps"], "scenario.horizon_steps"),
+             horizon_span_min=float(sc_raw.get("horizon_span_min", 0.0)),
+             peaks=[str(v) for v in sc_raw["peaks"]],
+             model_peaks_independently=bool(sc_raw["model_peaks_independently"]),
+-            min_routing_hold_steps=int(sc_raw["min_routing_hold_steps"]),
+-            min_fleet_per_routing=int(sc_raw["min_fleet_per_routing"]),
+-            max_fleet_total=int(sc_raw["max_fleet_total"]),
+-            fleet_step=int(sc_raw["fleet_step"]),
++            min_routing_hold_steps=_as_int(
++                sc_raw["min_routing_hold_steps"], "scenario.min_routing_hold_steps"
++            ),
++            min_fleet_per_routing=_as_int(
++                sc_raw["min_fleet_per_routing"], "scenario.min_fleet_per_routing"
++            ),
++            max_fleet_total=_as_int(
++                sc_raw["max_fleet_total"], "scenario.max_fleet_total"
++            ),
++            fleet_step=_as_int(sc_raw["fleet_step"], "scenario.fleet_step"),
+             target_peak_plan={
+-                str(p): {str(r): int(v) for r, v in plan.items()}
++                str(p): {
++                    str(r): _as_int(v, "fleet_per_routing") for r, v in plan.items()
++                }
+                 for p, plan in sc_raw["target_peak_plan"].items()
+             },
+             forecast_error_mape=float(sc_raw["forecast_error_mape"]),
+             forecast_error_mode=str(sc_raw["forecast_error_mode"]),
+             weights={k: float(v) for k, v in sc_raw["weights"].items()},
+             hold_cost=(
+-                None if sc_raw.get("hold_cost") is None else float(sc_raw.get("hold_cost"))
++                None
++                if sc_raw.get("hold_cost") is None
++                else float(sc_raw.get("hold_cost"))
+             ),
+             initial={
+                 str(p): {
+                     "fleet_per_routing": {
+-                        str(r): int(v) for r, v in init.get("fleet_per_routing", {}).items()
++                        str(r): _as_int(v, "fleet_per_routing")
++                        for r, v in init.get("fleet_per_routing", {}).items()
+                     },
+                     "standby_per_depot": {
+-                        str(d): int(v) for d, v in init.get("standby_per_depot", {}).items()
++                        str(d): _as_int(v, "standby_per_depot")
++                        for d, v in init.get("standby_per_depot", {}).items()
+                     },
+                 }
+                 for p, init in sc_raw["initial"].items()
+             },
++            reprep_steps=_as_int(
++                sc_raw.get("reprep_steps", 0), "scenario.reprep_steps"
++            ),
++            b_init_total=sc_raw.get("b_init_total"),
++            n_maint=_as_int(sc_raw.get("n_maint", 0), "scenario.n_maint"),
++            normalization=copy.deepcopy(sc_raw.get("normalization", {})),
+             crowding_rho_lower=float(sc_raw.get("crowding_rho_lower", 1.0)),
+             crowding_rho_upper=(
+                 None
+@@ -455,23 +544,30 @@
+         demand = Demand(
+             section_flow_peak_pax_per_h={
+                 str(p): [float(v) for v in flows]
+-                for p, flows in demand_raw.get("section_flow_peak_pax_per_h", {}).items()
++                for p, flows in demand_raw.get(
++                    "section_flow_peak_pax_per_h", {}
++                ).items()
+             },
+             source=str(demand_raw.get("source", "inline")),
+             calibration=str(demand_raw.get("calibration", "")),
+             profile=str(demand_raw.get("profile", "trapezoid")),
+             profile_params={
+-                k: int(v) for k, v in demand_raw.get("profile_params", {}).items()
++                k: copy.deepcopy(v)
++                for k, v in demand_raw.get("profile_params", {}).items()
+             },
+             path=None if demand_path is None else str(demand_path),
++            service_groups=copy.deepcopy(demand_raw.get("service_groups", [])),
++            group_flow_pax_per_h=copy.deepcopy(
++                demand_raw.get("group_flow_pax_per_h", {})
++            ),
+         )
+ 
+         experiment_raw = raw.get("experiment", {})
+         experiment = Experiment(
+-            tau_steps_scan=[int(v) for v in experiment_raw.get("tau_steps_scan", [0, 1, 2, 3])],
+-            umax_tph_scan=[
+-                float(v) for v in experiment_raw.get("umax_tph_scan", [])
++            tau_steps_scan=[
++                int(v) for v in experiment_raw.get("tau_steps_scan", [0, 1, 2, 3])
+             ],
++            umax_tph_scan=[float(v) for v in experiment_raw.get("umax_tph_scan", [])],
+             mape_scan=[float(v) for v in experiment_raw.get("mape_scan", [0.10])],
+             seeds=[int(v) for v in experiment_raw.get("seeds", [0])],
+             baseline=str(experiment_raw.get("baseline", "no_lag_no_forecast_error")),
+@@ -487,7 +583,7 @@
+             figure_dpi=int(output_raw.get("figure_dpi", 150)),
+         )
+ 
+-        return cls(
++        result = cls(
+             meta=meta,
+             line=line,
+             routings=routings,
+@@ -499,13 +595,44 @@
+             output=output,
+         )
+ 
++        result._raw = copy.deepcopy(raw)
++        result.messages = []
++        if "beta" in scenario.weights and "beta1" not in scenario.weights:
++            beta = scenario.weights["beta"]
++            result.scenario = __import__("dataclasses").replace(
++                scenario,
++                weights={
++                    "alpha": scenario.weights["alpha"],
++                    "beta1": beta / 3,
++                    "beta2": beta * 2 / 3,
++                    "gamma": scenario.weights["gamma"],
++                    "delta": scenario.weights["delta"],
++                },
++            )
++            result.messages.append(
++                "W_LEGACY_WEIGHTS: 旧 beta 拆分为 beta1=beta/3、beta2=2*beta/3；请标定五项权重。"
++            )
++        if "shared_sections" not in line.min_headway_s:
++            line.min_headway_s["shared_sections"] = [
++                m
++                for m in range(1, n_sec + 1)
++                if sum(r.origin <= m < r.terminus for r in routings) >= 2
++            ]
++            result.messages.append(
++                "W_HEADWAY_DERIVED: 旧配置未声明 shared_sections，按重叠段推导。"
++            )
++        return result
++
+     @staticmethod
+     def _set_nested(obj: Any, path: str, value: Any) -> None:
+         parts = path.split(".")
+         target = obj
+         for part in parts[:-1]:
+-            target = getattr(target, part)
+-        setattr(target, parts[-1], value)
++            target = target[part] if isinstance(target, dict) else getattr(target, part)
++        if isinstance(target, dict):
++            target[parts[-1]] = value
++        else:
++            object.__setattr__(target, parts[-1], value)
+ 
+     def with_overrides(self, **kwargs: Any) -> "CaseConfig":
+         """复制配置并按点路径改值，供扫描实验使用。"""
+@@ -516,12 +643,11 @@
+ 
+     def to_dict(self) -> dict[str, Any]:
+         """把 typed 配置还原为与输入 JSON 兼容的 dict，主要供结果落盘。"""
++
+         def dump(obj: Any) -> Any:
+             if hasattr(obj, "__dataclass_fields__"):
+                 return {
+-                    k: dump(v)
+-                    for k, v in obj.__dict__.items()
+-                    if not k.startswith("_")
++                    k: dump(v) for k, v in obj.__dict__.items() if not k.startswith("_")
+                 }
+             if isinstance(obj, list):
+                 return [dump(v) for v in obj]
+@@ -531,4 +657,20 @@
+                 return [dump(v) for v in obj]
+             return obj
+ 
+-        return dump(self)
++        def merge(old, new):
++            if isinstance(old, dict) and isinstance(new, dict):
++                return {**old, **{k: merge(old.get(k), v) for k, v in new.items()}}
++            if (
++                isinstance(old, list)
++                and isinstance(new, list)
++                and all(isinstance(x, dict) and "id" in x for x in old + new)
++            ):
++                return [
++                    merge(next((o for o in old if o["id"] == v["id"]), {}), v)
++                    for v in new
++                ]
++            return new
++
++        result = merge(copy.deepcopy(getattr(self, "_raw", {})), dump(self))
++        result.pop("messages", None)
++        return result
+--- original/engine/topology.py
++++ improved/engine/topology.py
+@@ -31,7 +31,9 @@
+         ]
+ 
+     shared_count = [sum(A[r.id][m] for r in cfg.routings) for m in range(n_sections)]
+-    is_shared = [cnt >= 2 for cnt in shared_count]
++    is_shared = [
++        m + 1 in cfg.line.min_headway_s["shared_sections"] for m in range(n_sections)
++    ]
+     headway = cfg.line.min_headway_s
+     capacity_tph = [
+         3600.0 / (headway["shared"] if shared else headway["exclusive"])
+--- original/engine/validate.py
++++ improved/engine/validate.py
+@@ -8,7 +8,8 @@
+ 
+ from dataclasses import dataclass, field
+ 
+-from .specs import CaseConfig
++import math
++from .specs import CaseConfig, ConfigError
+ from .topology import build_topology
+ 
+ 
+@@ -30,6 +31,7 @@
+ 
+ 
+ def validate_config(cfg: CaseConfig) -> ValidateReport:
++    validate_values(cfg)
+     items: list[dict] = []
+     topo = build_topology(cfg)
+     n_sections = cfg.line.n_sections
+@@ -51,7 +53,9 @@
+ 
+     # V2 折返可行性
+     bad_turnback = [
+-        r.id for r in cfg.routings if r.origin not in topo.turnback_set or r.terminus not in topo.turnback_set
++        r.id
++        for r in cfg.routings
++        if r.origin not in topo.turnback_set or r.terminus not in topo.turnback_set
+     ]
+     items.append(
+         _item(
+@@ -76,13 +80,15 @@
+         bad = [
+             rid
+             for rid, v in plan.items()
+-            if v != 0 and (v < cfg.scenario.min_fleet_per_routing or v % cfg.scenario.fleet_step != 0)
++            if v != 0
++            and (
++                v < cfg.scenario.min_fleet_per_routing
++                or v % cfg.scenario.fleet_step != 0
++            )
+         ]
+         if bad:
+             v3_fail.append(f"{peak}: 交路车底不合档位/下限：{bad}")
+-    items.append(
+-        _item("E2003", "V3 车底数充足", not v3_fail, "; ".join(v3_fail))
+-    )
++    items.append(_item("E2003", "V3 车底数充足", not v3_fail, "; ".join(v3_fail)))
+ 
+     # V4 区段能力自洽
+     v4_fail: list[str] = []
+@@ -96,12 +102,12 @@
+                 v4_fail.append(
+                     f"{peak} 区段 m={m}: 流 {flow:.1f} > 能力 {topo.capacity_tph[m - 1]:.1f}"
+                 )
+-    items.append(
+-        _item("E2004", "V4 区段能力自洽", not v4_fail, "; ".join(v4_fail))
+-    )
++    items.append(_item("E2004", "V4 区段能力自洽", not v4_fail, "; ".join(v4_fail)))
+ 
+     # V5 时段范围自洽
+-    tau_max = max(cfg.experiment.tau_steps_scan or [0])
++    from .model_core import effective_tau
++
++    tau_max = max(effective_tau(cfg).values(), default=0)
+     v5_ok = cfg.scenario.horizon_steps >= tau_max + 1
+     items.append(
+         _item(
+@@ -112,4 +118,184 @@
+         )
+     )
+ 
++    available = fleet - cfg.scenario.n_maint
++    sc_max = cfg.scenario.max_fleet_total
++    v6 = []
++    v7 = []
++    v8 = []
++    cap = {x.station: x.capacity_tph for x in cfg.turnbacks}
++    from .model_core import initial_allocation
++
++    for peak in cfg.scenario.peaks:
++        init = cfg.scenario.initial[peak]
++        a0 = sum(init["fleet_per_routing"].values())
++        b0 = sum(init["standby_per_depot"].values())
++        if (
++            a0 + b0 > available
++            or a0 > sc_max
++            or sum(plans.get(peak, {}).values()) > min(available, sc_max)
++        ):
++            v6.append(peak)
++        if cfg.scenario.b_init_total is not None and b0 != cfg.scenario.b_init_total:
++            v8.append(peak)
++        for d in cfg.depots:
++            if init["standby_per_depot"].get(d.id, 0) > d.fleet_size:
++                v8.append(d.id)
++        allocation, _ = initial_allocation(cfg, peak)
++        if any(
++            allocation[d.id] + init["standby_per_depot"].get(d.id, 0) > d.fleet_size
++            for d in cfg.depots
++        ):
++            v8.append(peak + ":online_per_depot")
++        for plan in (plans.get(peak, {}), init["fleet_per_routing"]):
++            for station, limit in cap.items():
++                flow = sum(
++                    60 * plan.get(r.id, 0) / r.cycle_time_min
++                    for r in cfg.routings
++                    if station in (r.origin, r.terminus)
++                )
++                if flow > limit + 1e-8:
++                    v7.append(f"{peak}:station={station}")
++    items.append(_item("E2006", "V6 可用车底与初始总量", not v6, str(v6)))
++    items.append(_item("E2007", "V7 折返能力", not v7, str(v7)))
++    items.append(_item("E2008", "V8 初始待班口径", not v8, str(v8)))
+     return ValidateReport(passed=all(item["pass"] for item in items), items=items)
++
++
++def validate_values(cfg):
++    sc = cfg.scenario
++
++    def require(ok, msg, code="E1003"):
++        if not ok:
++            raise ConfigError(code, msg)
++
++    for name, value in (
++        ("decision_period_min", sc.decision_period_min),
++        ("horizon_steps", sc.horizon_steps),
++        ("min_routing_hold_steps", sc.min_routing_hold_steps),
++        ("min_fleet_per_routing", sc.min_fleet_per_routing),
++        ("fleet_step", sc.fleet_step),
++        ("max_fleet_total", sc.max_fleet_total),
++    ):
++        require(math.isfinite(value) and value > 0, name + " 必须为正数")
++    require(sc.hold_cost is not None, "hold_cost 为 null，请明确指定正成本", "E1004")
++    require(
++        math.isfinite(sc.hold_cost) and sc.hold_cost > 0,
++        "hold_cost 必须为正有限数",
++        "E1004",
++    )
++    require(sc.reprep_steps >= 0 and sc.n_maint >= 0, "reprep_steps/n_maint 不能为负")
++    require(
++        cfg.demand.source in ("inline", "synthetic", "csv"), "不支持的 demand.source"
++    )
++    require(sc.peaks and len(set(sc.peaks)) == len(sc.peaks), "peaks 不能为空或重复")
++    require(
++        cfg.routings and cfg.depots and cfg.line.n_sections > 0,
++        "至少需要一个交路、车场和区段",
++    )
++    require(
++        set(sc.weights) == {"alpha", "beta1", "beta2", "gamma", "delta"},
++        "weights 必须包含五项",
++    )
++    require(
++        all(math.isfinite(v) and v >= 0 for v in sc.weights.values())
++        and sum(sc.weights.values()) > 0,
++        "权重须非负有限且不能全零",
++    )
++    require(sc.weights["beta2"] >= sc.weights["beta1"], "beta2 应不小于 beta1")
++    require(
++        cfg.line.capacity_pax > 0
++        and cfg.line.capacity_max_pax >= cfg.line.capacity_pax,
++        "载客定员不合法",
++    )
++    require(
++        sc.crowding_rho_lower > 0
++        and (
++            sc.crowding_rho_upper is None
++            or sc.crowding_rho_upper > sc.crowding_rho_lower
++        ),
++        "拥挤断点顺序不合法",
++    )
++    for values in (
++        cfg.line.section_length_km,
++        cfg.line.section_speed_limit_kmh,
++        cfg.line.run_time_min,
++    ):
++        require(
++            all(math.isfinite(x) and x > 0 for x in values), "区段参数必须为正有限数"
++        )
++    require(
++        all(math.isfinite(x) and x >= 0 for x in cfg.line.dwell_time_s),
++        "停站时间必须非负有限",
++    )
++    require(
++        abs(sum(cfg.line.section_length_km) - cfg.line.total_length_km) < 1e-3,
++        "线路长度与区段和不一致",
++    )
++    hw = cfg.line.min_headway_s
++    require(
++        all(
++            isinstance(hw[k], (float, int)) and math.isfinite(hw[k]) and hw[k] > 0
++            for k in ("shared", "exclusive")
++        ),
++        "追踪间隔必须为正有限数",
++    )
++    require(
++        isinstance(hw["shared_sections"], list)
++        and all(
++            isinstance(x, int) and 1 <= x <= cfg.line.n_sections
++            for x in hw["shared_sections"]
++        ),
++        "shared_sections 区段越界",
++    )
++    rids = {r.id for r in cfg.routings}
++    dids = {d.id for d in cfg.depots}
++    require(
++        len(rids) == len(cfg.routings) and len(dids) == len(cfg.depots),
++        "交路/车场 id 不得重复",
++    )
++    for r in cfg.routings:
++        require(
++            math.isfinite(r.cycle_time_min) and r.cycle_time_min > 0,
++            "交路周期必须为正有限数",
++        )
++    for tb in cfg.turnbacks:
++        require(
++            math.isfinite(tb.capacity_tph) and tb.capacity_tph > 0,
++            "折返能力必须为正有限数",
++        )
++    for d in cfg.depots:
++        require(
++            d.fleet_size >= 0 and math.isfinite(d.u_max_tph) and d.u_max_tph >= 0,
++            "配属/出库能力不可为负",
++        )
++        require(d.tau_steps is None or d.tau_steps >= 0, "tau_steps 不可为负")
++        require(
++            d.tau_min is None or math.isfinite(d.tau_min) and d.tau_min >= 0,
++            "tau_min 不合法",
++        )
++        if d.tau_steps is not None and d.tau_min is not None:
++            require(
++                d.tau_steps == math.ceil(d.tau_min / sc.decision_period_min),
++                "tau_steps 与 tau_min 不一致",
++            )
++    for peak in sc.peaks:
++        require(peak in sc.initial, "缺少峰初始条件 " + peak, "E1001")
++        require(peak in sc.target_peak_plan, "缺少目标高峰方案 " + peak, "E1001")
++        require(set(sc.target_peak_plan[peak]) <= rids, "目标方案引用未知交路")
++        init = sc.initial[peak]
++        require(
++            set(init["fleet_per_routing"]) <= rids
++            and set(init["standby_per_depot"]) <= dids,
++            "初始条件引用未知 id",
++        )
++        require(
++            all(v >= 0 for v in init["standby_per_depot"].values()), "初始待班不可为负"
++        )
++        require(
++            all(
++                v == 0 or v >= sc.min_fleet_per_routing and v % sc.fleet_step == 0
++                for v in init["fleet_per_routing"].values()
++            ),
++            "初始在线数不满足档位/最小值",
++        )
+--- original/engine/viz.py
++++ improved/engine/viz.py
+@@ -60,7 +60,9 @@
+         ax.plot(t, vals, marker="o", label=f"{did} 唤醒 x")
+     for did, vals in ts["u"].items():
+         ax.plot(t, vals, marker="s", linestyle="--", label=f"{did} 上线 u")
+-    ax.set_title("唤醒与实际上线")
++    returned = [sum(v[i] for v in ts["s"].values()) for i in range(len(t))]
++    ax.plot(t, returned, color="gray", linestyle=":", label="回段合计 s")
++    ax.set_title("唤醒、上线与回段")
+     ax.set_xlabel("时段")
+     ax.set_ylabel("列")
+     ax.legend()
+@@ -69,7 +71,16 @@
+     ax = axes[1, 0]
+     for did, vals in ts["b"].items():
+         ax.plot(t, vals, marker="o", label=f"{did} 待班 b")
+-    ax.set_title("待班列车 b[t,d]")
++    for did, xs in ts["x"].items():
++        tau = results["params_used"]["tau_steps"][did]
++        preparing = (
++            [sum(xs[max(0, i - tau + 1) : i + 1]) for i in range(len(t))]
++            if tau
++            else [0] * len(t)
++        )
++        ax.plot(t, preparing, linestyle="--", label=f"{did} 准备中")
++    ax.set_title("待班与准备中的列车")
++    ax.set_ylim(bottom=0)
+     ax.set_xlabel("时段")
+     ax.set_ylabel("列")
+     ax.legend()
+@@ -98,17 +109,21 @@
+     terms = results["cost_terms"]
+     labels = ["乘客等待", "拥挤缺口", "车公里", "待班成本"]
+     values = [
+-        terms["wait_raw"],
+-        terms["crowd_raw"],
+-        terms["km_raw"],
+-        terms["hold_raw"],
++        terms["weighted"]["wait"],
++        terms["weighted"]["crowd1"] + terms["weighted"]["crowd2"],
++        terms["weighted"]["km"],
++        terms["weighted"]["hold"],
+     ]
+     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4.5))
+     ax1.bar(labels, values, color=["#4C72B0", "#DD8452", "#55A868", "#C44E52"])
+-    ax1.set_title("四项成本原始量")
++    ax1.set_title("四项加权归一化成本")
+     ax1.tick_params(axis="x", rotation=15)
+     ax1.grid(axis="y", alpha=0.3)
+ 
++    if sum(values) == 0:
++        ax2.text(0.5, 0.5, "成本合计为 0", ha="center")
++        fig.tight_layout()
++        return _save(fig, out_dir, "cost_breakdown", fmt, dpi)
+     ax2.pie(
+         values,
+         labels=labels,
+@@ -137,9 +152,9 @@
+     axes[0].set_ylabel("列/h")
+     axes[0].grid(alpha=0.3)
+ 
+-    for m, vals in ts["g"].items():
++    for m, vals in ts["g1"].items():
+         axes[1].plot(t, vals, marker=".", label=f"区段 {m}")
+-    axes[1].set_title("运力缺口 g[t,m]")
++    axes[1].set_title("超定员缺口 g1[t,m]（g2 见结果表）")
+     axes[1].set_xlabel("时段")
+     axes[1].set_ylabel("人/h")
+     axes[1].grid(alpha=0.3)
+--- original/experiments/common.py
++++ improved/experiments/common.py
+@@ -0,0 +1,128 @@
++"""可复现实验，逐点保存配置/预测/结果；统一真值结算和状态记录。"""
++
++from __future__ import annotations
++import argparse
++import copy
++import csv
++import json
++from pathlib import Path
++import matplotlib
++
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++from run_case import run_case
++from experiments.forecast_fixture import make_forecast
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def main(kind):
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--config", default=str(ROOT / "data/line14.json"))
++    ap.add_argument("--peak", default=None)
++    ap.add_argument("--time-limit-s", type=float, default=60)
++    ap.add_argument("--mode", choices=["single", "rolling"], default="single")
++    args = ap.parse_args()
++    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
++    peak = args.peak or cfg["scenario"]["peaks"][0]
++    out = ROOT / "results" / "experiments" / peak
++    out.mkdir(parents=True, exist_ok=True)
++    rows = []
++    key = {"lag": "tau_steps_scan", "umax": "umax_tph_scan", "mape": "mape_scan"}[kind]
++    for value in cfg["experiment"][key]:
++        for seed in (cfg["experiment"]["seeds"] if kind == "mape" else [0]):
++            c = copy.deepcopy(cfg)
++            c["output"] = {
++                "write_json": False,
++                "write_csv": False,
++                "write_figures": False,
++            }
++            for d in c["depots"]:
++                d["tau_min"] = None
++                d["tau_steps"] = int(value) if kind == "lag" else 1
++                if kind == "umax":
++                    d["u_max_tph"] = value
++            forecast = (
++                make_forecast(c, peak, value, seed, args.mode == "rolling")
++                if kind == "mape"
++                else None
++            )
++            res = run_case(
++                c,
++                peak=peak,
++                forecast=forecast,
++                mode=args.mode,
++                time_limit_s=args.time_limit_s,
++            )
++            stem = f"{kind}_{value}_seed_{seed}_{args.mode}"
++            (out / (stem + "_config.json")).write_text(
++                json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8"
++            )
++            if forecast:
++                (out / (stem + "_forecast.json")).write_text(
++                    json.dumps(forecast, ensure_ascii=False), encoding="utf-8"
++                )
++            (out / (stem + "_result.json")).write_text(
++                json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8"
++            )
++            rows.append(
++                {
++                    "parameter": value,
++                    "seed": seed,
++                    "mode": args.mode,
++                    "status": res["status"],
++                    "objective": res["summary"]["objective"],
++                    "actual_objective": res["summary"]["actual_objective"],
++                    "regret": res["summary"]["regret"],
++                    "mape_actual": res["params_used"]["forecast_error_mape"],
++                    **{
++                        k: res["summary"][k]
++                        for k in [
++                            "cost_wait",
++                            "cost_crowd",
++                            "cost_km",
++                            "cost_hold",
++                            "solve_time_s",
++                        ]
++                    },
++                }
++            )
++            print(
++                f'{kind}={value} seed={seed} {res["status"]} actual={res["summary"]["actual_objective"]:.8f}',
++                flush=True,
++            )
++    filename = (
++        {"lag": "exp1_lag", "umax": "exp2_umax", "mape": "exp3_mape"}[kind]
++        + "_"
++        + args.mode
++    )
++    with (out / (filename + ".csv")).open("w", encoding="utf-8-sig", newline="") as f:
++        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
++        writer.writeheader()
++        writer.writerows(rows)
++    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
++    plt.rcParams["axes.unicode_minus"] = False
++    points = sorted(set(r["parameter"] for r in rows))
++    means = []
++    stds = []
++    import statistics
++
++    for x in points:
++        values = [r["actual_objective"] for r in rows if r["parameter"] == x]
++        means.append(statistics.mean(values))
++        stds.append(statistics.stdev(values) if len(values) > 1 else 0.0)
++    fig, ax = plt.subplots(figsize=(7.5, 4.5))
++    ax.errorbar(points, means, yerr=stds, marker="o", capsize=4)
++    ax.set_xlabel(
++        {
++            "lag": "出库提前期 τ（步）",
++            "umax": "各车场出庫能力（列/h）",
++            "mape": "合成预测目标 MAPE",
++        }[kind]
++    )
++    ax.set_ylabel("真实客流下的归一化成本")
++    ax.set_title(f"{peak} / {args.mode}（合成算例，OD 代理）")
++    ax.grid(alpha=0.25)
++    fig.tight_layout()
++    fig.savefig(out / (filename + ".png"), dpi=150)
++    plt.close(fig)
+--- original/experiments/exp1_lag.py
++++ improved/experiments/exp1_lag.py
+@@ -1,84 +1,10 @@
+-# -*- coding: utf-8 -*-
+-"""实验 1：出库提前期 τ 扫描对比。"""
++"""复现 lag 参数扫描。"""
+ 
+-from __future__ import annotations
+-
+-import argparse
+-import csv
+ import sys
+-from dataclasses import replace
+ from pathlib import Path
+ 
+-ROOT = Path(__file__).resolve().parents[1]
+-if str(ROOT) not in sys.path:
+-    sys.path.insert(0, str(ROOT))
+-
+-import matplotlib
+-
+-matplotlib.use("Agg")
+-import matplotlib.pyplot as plt
+-
+-from engine.specs import CaseConfig
+-import run_case
+-
+-
+-def _set_tau(cfg: CaseConfig, steps: int) -> CaseConfig:
+-    cfg.depots = [
+-        replace(d, tau_steps=steps, tau_min=None)
+-        for d in cfg.depots
+-    ]
+-    return cfg
+-
+-
+-def main() -> None:
+-    ap = argparse.ArgumentParser()
+-    ap.add_argument("--config", default="data/line14.json")
+-    ap.add_argument("--peak", default=None)
+-    args = ap.parse_args()
+-
+-    cfg = CaseConfig.from_json(args.config)
+-    peak = args.peak or cfg.scenario.peaks[0]
+-    scan = cfg.experiment.tau_steps_scan or [0, 1, 2, 3]
+-    out_dir = ROOT / "results" / "experiments"
+-    out_dir.mkdir(parents=True, exist_ok=True)
+-    rows = []
+-
+-    for tau in scan:
+-        c = _set_tau(CaseConfig.from_json(args.config), tau)
+-        res = run_case.run_case(c, peak=peak, time_limit_s=60)
+-        rows.append(
+-            {
+-                "tau_steps": tau,
+-                "status": res["status"],
+-                "objective": res["summary"]["objective"],
+-                "cost_wait": res["summary"]["cost_wait"],
+-                "cost_crowd": res["summary"]["cost_crowd"],
+-                "cost_km": res["summary"]["cost_km"],
+-                "cost_hold": res["summary"]["cost_hold"],
+-                "total_wakeups": res["summary"]["total_wakeups"],
+-                "max_standby": res["summary"]["max_standby"],
+-                "structure_changes": res["summary"]["structure_changes"],
+-                "solve_time_s": res["summary"]["solve_time_s"],
+-            }
+-        )
+-
+-    csv_path = out_dir / "exp1_lag.csv"
+-    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+-        writer.writeheader()
+-        writer.writerows(rows)
+-
+-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+-    plt.rcParams["axes.unicode_minus"] = False
+-    fig, ax = plt.subplots(figsize=(7, 4))
+-    ax.plot([r["tau_steps"] for r in rows], [r["objective"] for r in rows], marker="o")
+-    ax.set_xlabel("τ（步）")
+-    ax.set_ylabel("目标函数")
+-    ax.set_title("出库提前期对目标函数的影响")
+-    ax.grid(alpha=0.3)
+-    fig.savefig(out_dir / "exp1_lag.png", dpi=150, bbox_inches="tight")
+-    print(f"exp1_lag 完成：{csv_path}")
+-
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from experiments.common import main
+ 
+ if __name__ == "__main__":
+-    main()
++    main("lag")
+--- original/experiments/exp2_umax.py
++++ improved/experiments/exp2_umax.py
+@@ -1,80 +1,10 @@
+-# -*- coding: utf-8 -*-
+-"""实验 2：出段能力 u_max 扫描对比。"""
++"""复现 umax 参数扫描。"""
+ 
+-from __future__ import annotations
+-
+-import argparse
+-import csv
+ import sys
+-from dataclasses import replace
+ from pathlib import Path
+ 
+-ROOT = Path(__file__).resolve().parents[1]
+-if str(ROOT) not in sys.path:
+-    sys.path.insert(0, str(ROOT))
+-
+-import matplotlib
+-
+-matplotlib.use("Agg")
+-import matplotlib.pyplot as plt
+-
+-from engine.specs import CaseConfig
+-import run_case
+-
+-
+-def _set_umax(cfg: CaseConfig, value: float) -> CaseConfig:
+-    cfg.depots = [replace(d, u_max_tph=value) for d in cfg.depots]
+-    return cfg
+-
+-
+-def main() -> None:
+-    ap = argparse.ArgumentParser()
+-    ap.add_argument("--config", default="data/line14.json")
+-    ap.add_argument("--peak", default=None)
+-    args = ap.parse_args()
+-
+-    cfg = CaseConfig.from_json(args.config)
+-    peak = args.peak or cfg.scenario.peaks[0]
+-    scan = cfg.experiment.umax_tph_scan or [12, 16, 20, 24, 28, 32, 40]
+-    out_dir = ROOT / "results" / "experiments"
+-    out_dir.mkdir(parents=True, exist_ok=True)
+-    rows = []
+-
+-    for value in scan:
+-        c = _set_umax(CaseConfig.from_json(args.config), float(value))
+-        res = run_case.run_case(c, peak=peak, time_limit_s=60)
+-        rows.append(
+-            {
+-                "u_max_tph": value,
+-                "status": res["status"],
+-                "objective": res["summary"]["objective"],
+-                "cost_wait": res["summary"]["cost_wait"],
+-                "cost_crowd": res["summary"]["cost_crowd"],
+-                "cost_km": res["summary"]["cost_km"],
+-                "cost_hold": res["summary"]["cost_hold"],
+-                "total_wakeups": res["summary"]["total_wakeups"],
+-                "max_standby": res["summary"]["max_standby"],
+-                "solve_time_s": res["summary"]["solve_time_s"],
+-            }
+-        )
+-
+-    csv_path = out_dir / "exp2_umax.csv"
+-    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+-        writer.writeheader()
+-        writer.writerows(rows)
+-
+-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+-    plt.rcParams["axes.unicode_minus"] = False
+-    fig, ax = plt.subplots(figsize=(7, 4))
+-    ax.plot([r["u_max_tph"] for r in rows], [r["objective"] for r in rows], marker="o")
+-    ax.set_xlabel("u_max（列/h）")
+-    ax.set_ylabel("目标函数")
+-    ax.set_title("出段能力对目标函数的影响")
+-    ax.grid(alpha=0.3)
+-    fig.savefig(out_dir / "exp2_umax.png", dpi=150, bbox_inches="tight")
+-    print(f"exp2_umax 完成：{csv_path}")
+-
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from experiments.common import main
+ 
+ if __name__ == "__main__":
+-    main()
++    main("umax")
+--- original/experiments/exp3_mape.py
++++ improved/experiments/exp3_mape.py
+@@ -1,89 +1,10 @@
+-# -*- coding: utf-8 -*-
+-"""实验 3：预测误差强度 MAPE 扫描对比。"""
++"""复现 mape 参数扫描。"""
+ 
+-from __future__ import annotations
+-
+-import argparse
+-import csv
+ import sys
+-from dataclasses import replace
+ from pathlib import Path
+ 
+-ROOT = Path(__file__).resolve().parents[1]
+-if str(ROOT) not in sys.path:
+-    sys.path.insert(0, str(ROOT))
+-
+-import matplotlib
+-
+-matplotlib.use("Agg")
+-import matplotlib.pyplot as plt
+-
+-from engine.specs import CaseConfig
+-import run_case
+-
+-
+-def main() -> None:
+-    ap = argparse.ArgumentParser()
+-    ap.add_argument("--config", default="data/line14.json")
+-    ap.add_argument("--peak", default=None)
+-    args = ap.parse_args()
+-
+-    cfg = CaseConfig.from_json(args.config)
+-    peak = args.peak or cfg.scenario.peaks[0]
+-    scan = cfg.experiment.mape_scan or [0.05, 0.10, 0.20, 0.30]
+-    seeds = cfg.experiment.seeds or [0]
+-    out_dir = ROOT / "results" / "experiments"
+-    out_dir.mkdir(parents=True, exist_ok=True)
+-    rows = []
+-
+-    for mape in scan:
+-        objectives = []
+-        wakeups = []
+-        holds = []
+-        for seed in seeds:
+-            c = replace(
+-                cfg,
+-                scenario=replace(cfg.scenario, forecast_error_mape=float(mape)),
+-                experiment=replace(cfg.experiment, seeds=[seed]),
+-            )
+-            res = run_case.run_case(c, peak=peak, time_limit_s=60)
+-            objectives.append(float(res["summary"]["objective"]))
+-            wakeups.append(int(res["summary"]["total_wakeups"]))
+-            holds.append(int(res["summary"]["max_standby"]))
+-        rows.append(
+-            {
+-                "mape": mape,
+-                "objective_mean": sum(objectives) / len(objectives),
+-                "objective_min": min(objectives),
+-                "objective_max": max(objectives),
+-                "total_wakeups_mean": sum(wakeups) / len(wakeups),
+-                "max_standby_mean": sum(holds) / len(holds),
+-            }
+-        )
+-
+-    csv_path = out_dir / "exp3_mape.csv"
+-    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+-        writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+-        writer.writeheader()
+-        writer.writerows(rows)
+-
+-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+-    plt.rcParams["axes.unicode_minus"] = False
+-    fig, ax = plt.subplots(figsize=(7, 4))
+-    ax.plot([r["mape"] for r in rows], [r["objective_mean"] for r in rows], marker="o")
+-    ax.fill_between(
+-        [r["mape"] for r in rows],
+-        [r["objective_min"] for r in rows],
+-        [r["objective_max"] for r in rows],
+-        alpha=0.2,
+-    )
+-    ax.set_xlabel("MAPE η")
+-    ax.set_ylabel("目标函数均值")
+-    ax.set_title("预测误差强度对目标函数的影响")
+-    ax.grid(alpha=0.3)
+-    fig.savefig(out_dir / "exp3_mape.png", dpi=150, bbox_inches="tight")
+-    print(f"exp3_mape 完成：{csv_path}")
+-
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from experiments.common import main
+ 
+ if __name__ == "__main__":
+-    main()
++    main("mape")
+--- original/experiments/forecast_fixture.py
++++ improved/experiments/forecast_fixture.py
+@@ -0,0 +1,55 @@
++"""实验专用合成预测，不属于 engine/；D 方可用真实预测文件替换。"""
++
++from __future__ import annotations
++import copy
++import json
++from pathlib import Path
++import numpy as np
++from engine.specs import CaseConfig
++from engine.topology import build_topology
++from engine.demand import prepare_inputs
++
++
++def make_forecast(config, peak, mape, seed=0, rolling=False):
++    cfg = CaseConfig.from_dict(config) if isinstance(config, dict) else config
++    inputs = prepare_inputs(cfg, build_topology(cfg), peak, None, "single")
++    q = np.asarray(inputs["true"])
++    qg = np.asarray(inputs["true_groups"])
++    h, m = q.shape
++    rng = np.random.default_rng(seed)
++    global_noise = np.clip(rng.normal(size=(h, 1)), -3.5, 3.5)
++    noise = 0.7 * np.clip(rng.normal(size=(h, m)), -3.5, 3.5) + 0.6 * global_noise
++    leads = np.arange(1, h + 1)[:, None] / h
++
++    # Bounded multiplicative noise; bisection calibrates the t0=0 sample MAPE exactly.
++    def error(scale):
++        return np.clip(scale * noise * leads, -0.95, 2.0)
++
++    mask = q > 0
++    lo, hi = 0.0, 1.0
++    if mask.any():
++        while np.abs(error(hi)[mask]).mean() < mape:
++            hi *= 2
++        for _ in range(60):
++            mid = (lo + hi) / 2
++            if np.abs(error(mid)[mask]).mean() < mape:
++                lo = mid
++            else:
++                hi = mid
++    scale = (lo + hi) / 2 if mape else 0.0
++
++    def at(origin):
++        lead = np.maximum(0, np.arange(h) - origin + 1)[:, None] / h
++        factor = 1 + np.clip(scale * noise * lead, -0.95, 2.0)
++        groupfactor = 1 + np.clip(scale * 0.6 * global_noise * lead, -0.95, 2.0)
++        return {"q": (q * factor).tolist(), "qg": (qg * groupfactor).tolist()}
++
++    fc = {
++        **at(0),
++        "mape": mape,
++        "seed": seed,
++        "mode": "rolling" if rolling else "single",
++    }
++    if rolling:
++        fc["at"] = {str(t): at(t) for t in range(h)}
++    return fc
+--- original/tests/test_regression.py
++++ improved/tests/test_regression.py
+@@ -0,0 +1,236 @@
++"""回归测试；独立守恒审计在 audit_result.py。"""
++
++import copy
++import json
++import tempfile
++import unittest
++from pathlib import Path
++from dataclasses import replace
++from run_case import run_case
++from engine.specs import CaseConfig, ConfigError, SolveError
++from engine.model_core import build_model, precompute, reference_costs
++from engine.topology import build_topology
++from engine.demand import prepare_inputs, load_demand
++from engine.solve import solve_exact, feasible
++from engine.evaluate import empty_plan, extract_step, append_step, evaluate
++from engine.validate import validate_config
++from audit_result import audit_result
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def config(name="toyline"):
++    c = json.loads((ROOT / "data" / f"{name}.json").read_text(encoding="utf-8"))
++    c["output"] = {"write_json": False, "write_csv": False, "write_figures": False}
++    return c
++
++
++class Regression(unittest.TestCase):
++    def test_single_physics_objective_and_reproducibility(self):
++        c = config()
++        r = run_case(c, time_limit_s=20)
++        r2 = run_case(c, time_limit_s=20)
++        self.assertEqual(r["status"], "optimal")
++        self.assertEqual(r["summary"]["objective"], r2["summary"]["objective"])
++        self.assertTrue(audit_result(c, r)["pass"], audit_result(c, r))
++        self.assertEqual(len(r["validate"]["items"]), 8)
++        self.assertEqual(c, config(), "不得修改调用方 config")
++
++    def test_independent_audit_rejects_tampering(self):
++        c = config()
++        r = run_case(c, time_limit_s=20)
++        wrong = copy.deepcopy(r)
++        wrong["timeseries"]["b"]["D1"][2] += 1
++        self.assertFalse(audit_result(c, wrong)["pass"])
++        wrong = copy.deepcopy(r)
++        wrong["summary"]["objective"] += 0.01
++        self.assertFalse(audit_result(c, wrong)["pass"])
++        wrong = copy.deepcopy(r)
++        wrong["cost_terms"]["crowd1_raw"] += 1
++        self.assertFalse(audit_result(c, wrong)["pass"])
++
++    def test_timing_returns_reprep_and_initial_standby(self):
++        c = config()
++        c["scenario"]["initial"]["morning"]["standby_per_depot"]["D1"] = 2
++        c["depots"][0]["tau_steps"] = 2
++        c["scenario"]["reprep_steps"] = 1
++        cfg = CaseConfig.from_dict(c)
++        topo = build_topology(cfg)
++        const = precompute(cfg, topo)
++        inp = prepare_inputs(cfg, topo, "morning", None, "single")
++        refs = reference_costs(cfg, const, inp)
++        req = {
++            "peak": "morning",
++            "demand": inp["true"],
++            "group_demand": inp["true_groups"],
++            "groups": inp["groups"],
++            "refs": refs,
++        }
++        p, v = build_model(cfg, topo, const, req)
++        # Force a return, then a reuse after exactly 1+reprep steps without a new wakeup.
++        p += v["u"][1]["D1"] == 2
++        p += v["s"][2]["D1"] == 1
++        p += v["b"][3]["D1"] == 0
++        p += v["u"][4]["D1"] == 1
++        p += v["x"][2]["D1"] == 0
++        result = solve_exact(p, v, 20)
++        self.assertTrue(result.feasible)
++        plan = empty_plan(cfg)
++        for t in range(1, cfg.scenario.horizon_steps + 1):
++            append_step(plan, extract_step(v, t, cfg))
++        r = evaluate(
++            plan,
++            cfg,
++            topo,
++            const,
++            inp,
++            inp["true"],
++            inp["true_groups"],
++            refs,
++            [result],
++            validate_config(cfg),
++            [],
++            "morning",
++            "single",
++            None,
++        )
++        self.assertTrue(audit_result(c, r)["pass"], audit_result(c, r))
++        self.assertEqual(
++            r["timeseries"]["u"]["D1"][0], 2, "初始已待班车辆无需再次等 tau"
++        )
++        self.assertEqual(r["timeseries"]["x"]["D1"][1], 0)
++        self.assertEqual(r["timeseries"]["s"]["D1"][1], 1)
++        self.assertEqual(r["timeseries"]["u"]["D1"][3], 1)
++        self.assertGreaterEqual(r["timeseries"]["b"]["D1"][3], 0)
++
++    def test_rolling_external_forecasts_carry_state_and_history(self):
++        c = config()
++        c["depots"][0]["tau_steps"] = 1
++        c["scenario"]["reprep_steps"] = 1
++        cfg = CaseConfig.from_dict(c)
++        topo = build_topology(cfg)
++        inp = prepare_inputs(cfg, topo, "morning", None, "single")
++        at = {}
++        for t in range(c["scenario"]["horizon_steps"]):
++            at[str(t)] = {
++                "q": [
++                    [
++                        v * (1 + 0.3 * (j - t + 1) / len(inp["true"])) if j >= t else v
++                        for v in row
++                    ]
++                    for j, row in enumerate(inp["true"])
++                ]
++            }
++        f = {"q": at["0"]["q"], "at": at, "mape": 0.3, "seed": 7}
++        r = run_case(c, mode="rolling", window=4, forecast=f, time_limit_s=20)
++        self.assertEqual(
++            len(r["solver"]["subproblems"]), c["scenario"]["horizon_steps"]
++        )
++        self.assertTrue(audit_result(c, r)["pass"], audit_result(c, r))
++        self.assertAlmostEqual(r["timeseries"]["q_hat"]["1"][2], at["2"]["q"][2][0])
++        self.assertIsNotNone(r["summary"]["regret"])
++        self.assertGreaterEqual(r["summary"]["regret"], -1e-6)
++
++    def test_full_window_perfect_rolling_equals_single(self):
++        c = config()
++        c["depots"][0]["tau_steps"] = 1
++        single = run_case(c, time_limit_s=20)
++        rolling = run_case(c, mode="rolling", time_limit_s=20)
++        self.assertAlmostEqual(
++            single["summary"]["objective"], rolling["summary"]["objective"], places=6
++        )
++        self.assertTrue(audit_result(c, rolling)["pass"], audit_result(c, rolling))
++
++    def test_invalid_input_contract(self):
++        changes = [
++            ("hold_cost", None),
++            ("hold_cost", 0),
++            ("fleet_step", 0),
++            ("fleet_step", 1.5),
++            ("horizon_steps", 0),
++            ("reprep_steps", -1),
++        ]
++        for k, v in changes:
++            with self.subTest(k=k, v=v):
++                c = config()
++                c["scenario"][k] = v
++                with self.assertRaises(ConfigError):
++                    run_case(c)
++        c = config()
++        c["line"]["capacity_pax"] = float("nan")
++        with self.assertRaises(ConfigError):
++            run_case(c)
++        with self.assertRaises(ConfigError):
++            run_case({"meta": {}})
++        with self.assertRaises(ConfigError):
++            run_case(config(), forecast={"q": [[1]]})
++        with self.assertRaises(ConfigError):
++            run_case(config(), mode="invalid")
++        with self.assertRaises(ConfigError):
++            run_case(config(), window=0)
++        with self.assertRaises(ConfigError):
++            run_case(config(), time_limit_s=0)
++
++    def test_csv_strict_indices_and_values(self):
++        with tempfile.TemporaryDirectory() as temp:
++            p = Path(temp) / "q.csv"
++            for text in [
++                "t,sec1\n1.5,4\n",
++                "t,sec1\n1,NaN\n",
++                "t,sec1\n1,-1\n",
++                "t,sec1\n2,4\n",
++                "t,sec1\n1,4,5\n",
++            ]:
++                p.write_text(text, encoding="utf-8")
++                with self.assertRaises(ConfigError):
++                    load_demand(p)
++            p.write_text("t,sec1\n1,4\n2,5\n", encoding="utf-8-sig")
++            self.assertEqual(load_demand(p)["section_flow_pax_per_h"], [[4.0], [5.0]])
++
++    def test_explicit_shared_sections_and_roundtrip(self):
++        c = config("line14")
++        c["_my_note"] = "keep"
++        c["meta"]["extra"] = "keep"
++        cfg = CaseConfig.from_dict(c)
++        topo = build_topology(cfg)
++        self.assertAlmostEqual(topo.capacity_tph[6], 3600 / 195)
++        self.assertEqual(cfg.to_dict()["_my_note"], "keep")
++        self.assertEqual(cfg.to_dict()["meta"]["extra"], "keep")
++        changed = cfg.with_overrides(**{"scenario.reprep_steps": 2})
++        self.assertEqual(changed.scenario.reprep_steps, 2)
++        self.assertEqual(cfg.scenario.reprep_steps, 0)
++
++    def test_group_forecast_and_true_cost_are_distinct(self):
++        c = config()
++        cfg = CaseConfig.from_dict(c)
++        topo = build_topology(cfg)
++        inp = prepare_inputs(cfg, topo, "morning", None, "single")
++        c["demand"]["service_groups"] = inp["groups"]
++        c["demand"]["group_flow_pax_per_h"] = {"morning": inp["true_groups"]}
++        fc = {
++            "q": [[v * 0.6 for v in row] for row in inp["true"]],
++            "qg": [[v * 0.6 for v in row] for row in inp["true_groups"]],
++        }
++        r = run_case(c, forecast=fc, time_limit_s=20)
++        self.assertNotEqual(
++            r["summary"]["forecast_objective"], r["summary"]["actual_objective"]
++        )
++        self.assertEqual(r["params_used"]["group_source"], "provided")
++        self.assertTrue(audit_result(c, r)["pass"], audit_result(c, r))
++
++    def test_zero_demand_and_short_limit_do_not_fabricate_results(self):
++        c = config()
++        c["demand"]["section_flow_peak_pax_per_h"]["morning"] = [0] * 5
++        r = run_case(c, time_limit_s=20)
++        self.assertTrue(audit_result(c, r)["pass"], audit_result(c, r))
++        try:
++            r = run_case(config("line14"), time_limit_s=0.001)
++        except SolveError as exc:
++            self.assertEqual(exc.code, "E3003")
++        else:
++            self.assertEqual(r["status"], "timeout")
++            self.assertTrue(audit_result(config("line14"), r)["pass"])
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+--- original/run_case.py
++++ improved/run_case.py
+@@ -17,18 +17,28 @@
+ from engine.specs import CaseConfig, ConfigError, SolveError
+ from engine.topology import build_topology
+ from engine.validate import validate_config
+-from engine.model_core import prepare_demand, precompute, build_model, apply_warm_start
+-from engine.solve import solve
++from engine.model_core import precompute, build_model, reference_costs
++from engine.demand import prepare_inputs
++from engine.evaluate import empty_plan, extract_step, append_step, settle
++from engine.solve import solve_exact
+ from engine.evaluate import evaluate
+ from engine.viz import plot_all
+ 
+-
+ ProgressCallback = Callable[[str], None]
+ 
+ 
+ def describe_config() -> dict[str, Any]:
+     """引擎的配置 schema；C 据此动态生成表单。"""
+-    def f(key: str, label: str, type_: str, unit: str, required: bool, editable: bool, doc: str) -> dict:
++
++    def f(
++        key: str,
++        label: str,
++        type_: str,
++        unit: str,
++        required: bool,
++        editable: bool,
++        doc: str,
++    ) -> dict:
+         return {
+             "key": key,
+             "label": label,
+@@ -44,81 +54,449 @@
+             "id": "meta",
+             "title": "标识信息",
+             "fields": [
+-                f("meta.case_id", "算例标识", "str", "", True, True, "英文短名，如 SZ14"),
+-                f("meta.line_name", "线路中文名", "str", "", True, True, "显示在报告与图题中"),
+-                f("meta.automation_level", "自动化等级", "str", "", True, False, "必须为 GoA4"),
++                f(
++                    "meta.case_id",
++                    "算例标识",
++                    "str",
++                    "",
++                    True,
++                    True,
++                    "英文短名，如 SZ14",
++                ),
++                f(
++                    "meta.line_name",
++                    "线路中文名",
++                    "str",
++                    "",
++                    True,
++                    True,
++                    "显示在报告与图题中",
++                ),
++                f(
++                    "meta.automation_level",
++                    "自动化等级",
++                    "str",
++                    "",
++                    True,
++                    False,
++                    "必须为 GoA4",
++                ),
+             ],
+         },
+         {
+             "id": "line",
+             "title": "接口一：线路参数",
+             "fields": [
+-                f("line.stations", "车站列表", "list[str]", "", True, True, "按运行方向排列"),
+-                f("line.section_length_km", "区间长度", "list[float]", "km", True, True, "共 N−1 项"),
+-                f("line.section_speed_limit_kmh", "区间限速", "list[float]", "km/h", True, True, "共 N−1 项"),
+-                f("line.dwell_time_s", "停站时间", "list[float]", "s", True, True, "共 N 项"),
+-                f("line.run_time_min", "区间运行时分", "list[float]", "min", True, True, "共 N−1 项"),
+-                f("line.total_length_km", "线路全长", "float", "km", True, False, "由区间长度求和派生"),
+-                f("line.capacity_pax", "列车定员 C", "int", "人/列", True, True, "站立密度 6 人/m² 对应值"),
+-                f("line.capacity_max_pax", "最大载客量", "int", "人/列", True, True, "站立密度 9 人/m² 对应值"),
+-                f("line.min_headway_s", "最小追踪间隔", "dict", "s", True, True, "含 shared 与 exclusive"),
++                f(
++                    "line.stations",
++                    "车站列表",
++                    "list[str]",
++                    "",
++                    True,
++                    True,
++                    "按运行方向排列",
++                ),
++                f(
++                    "line.section_length_km",
++                    "区间长度",
++                    "list[float]",
++                    "km",
++                    True,
++                    True,
++                    "共 N−1 项",
++                ),
++                f(
++                    "line.section_speed_limit_kmh",
++                    "区间限速",
++                    "list[float]",
++                    "km/h",
++                    True,
++                    True,
++                    "共 N−1 项",
++                ),
++                f(
++                    "line.dwell_time_s",
++                    "停站时间",
++                    "list[float]",
++                    "s",
++                    True,
++                    True,
++                    "共 N 项",
++                ),
++                f(
++                    "line.run_time_min",
++                    "区间运行时分",
++                    "list[float]",
++                    "min",
++                    True,
++                    True,
++                    "共 N−1 项",
++                ),
++                f(
++                    "line.total_length_km",
++                    "线路全长",
++                    "float",
++                    "km",
++                    True,
++                    False,
++                    "由区间长度求和派生",
++                ),
++                f(
++                    "line.capacity_pax",
++                    "列车定员 C",
++                    "int",
++                    "人/列",
++                    True,
++                    True,
++                    "站立密度 6 人/m² 对应值",
++                ),
++                f(
++                    "line.capacity_max_pax",
++                    "最大载客量",
++                    "int",
++                    "人/列",
++                    True,
++                    True,
++                    "站立密度 9 人/m² 对应值",
++                ),
++                f(
++                    "line.min_headway_s",
++                    "最小追踪间隔",
++                    "dict",
++                    "s",
++                    True,
++                    True,
++                    "含 shared/exclusive/shared_sections；区段号从 1 起",
++                ),
+             ],
+         },
+         {
+             "id": "routing",
+             "title": "接口二：交路体系",
+             "fields": [
+-                f("routings", "交路列表", "list", "", True, True, "每个交路含 id/origin/terminus/周期"),
+-                f("turnbacks", "折返站列表", "list", "", True, True, "含 station/min_time_s/capacity_tph"),
++                f(
++                    "routings",
++                    "交路列表",
++                    "list",
++                    "",
++                    True,
++                    True,
++                    "每个交路含 id/origin/terminus/周期",
++                ),
++                f(
++                    "turnbacks",
++                    "折返站列表",
++                    "list",
++                    "",
++                    True,
++                    True,
++                    "含 station/min_time_s/capacity_tph",
++                ),
+             ],
+         },
+         {
+             "id": "depot",
+             "title": "接口三：车场参数",
+             "fields": [
+-                f("depots", "车场列表", "list", "", True, True, "每个车场含 tau/u_max/fleet_size"),
+-                f("depots[].tau_min", "出库提前期", "float|null", "min", False, True, "实测值；扫描时置 null"),
+-                f("depots[].tau_steps", "出库提前期步数", "int|null", "步", False, True, "与 tau_min 二选一"),
+-                f("depots[].u_max_tph", "出段能力", "float", "列/h", True, True, "须为 Δ 换算系数的整数倍"),
+-                f("depots[].fleet_size", "配属车底数", "int", "组", True, True, "车队总量"),
++                f(
++                    "depots",
++                    "车场列表",
++                    "list",
++                    "",
++                    True,
++                    True,
++                    "每个车场含 tau/u_max/fleet_size",
++                ),
++                f(
++                    "depots[].tau_min",
++                    "出库提前期",
++                    "float|null",
++                    "min",
++                    False,
++                    True,
++                    "实测值；扫描时置 null",
++                ),
++                f(
++                    "depots[].tau_steps",
++                    "出库提前期步数",
++                    "int|null",
++                    "步",
++                    False,
++                    True,
++                    "与 tau_min 二选一",
++                ),
++                f(
++                    "depots[].u_max_tph",
++                    "出段能力",
++                    "float",
++                    "列/h",
++                    True,
++                    True,
++                    "须为 Δ 换算系数的整数倍",
++                ),
++                f(
++                    "depots[].fleet_size",
++                    "配属车底数",
++                    "int",
++                    "组",
++                    True,
++                    True,
++                    "车队总量",
++                ),
+             ],
+         },
+         {
+             "id": "scenario",
+             "title": "接口四：运营与场景",
+             "fields": [
+-                f("scenario.decision_period_min", "决策周期 Δ", "float", "min", True, True, "建议 15"),
+-                f("scenario.horizon_steps", "时段数 |T|", "int", "步", True, True, "两峰各独立建模"),
+-                f("scenario.peaks", "峰列表", "list[str]", "", True, True, "如 morning/evening"),
+-                f("scenario.min_routing_hold_steps", "最小保持步数", "int", "步", True, True, "C9 稳定性"),
+-                f("scenario.min_fleet_per_routing", "交路最小车底数", "int", "列", True, True, "经济性下限"),
+-                f("scenario.max_fleet_total", "车底数上界", "int", "列", True, True, "通常等于配属总数"),
+-                f("scenario.fleet_step", "档位间隔 g", "int", "列", True, True, "各交路车底数须为其整数倍"),
+-                f("scenario.forecast_error_mape", "预测误差强度 η", "float", "", True, True, "误差带半宽"),
+-                f("scenario.weights", "成本权重", "dict", "", True, True, "alpha/beta/gamma/delta"),
+-                f("scenario.hold_cost", "单位待班成本", "float|null", "", True, True, "不可长期为 null"),
++                f(
++                    "scenario.decision_period_min",
++                    "决策周期 Δ",
++                    "float",
++                    "min",
++                    True,
++                    True,
++                    "建议 15",
++                ),
++                f(
++                    "scenario.horizon_steps",
++                    "时段数 |T|",
++                    "int",
++                    "步",
++                    True,
++                    True,
++                    "两峰各独立建模",
++                ),
++                f(
++                    "scenario.peaks",
++                    "峰列表",
++                    "list[str]",
++                    "",
++                    True,
++                    True,
++                    "如 morning/evening",
++                ),
++                f(
++                    "scenario.min_routing_hold_steps",
++                    "最小保持步数",
++                    "int",
++                    "步",
++                    True,
++                    True,
++                    "C9 稳定性",
++                ),
++                f(
++                    "scenario.min_fleet_per_routing",
++                    "交路最小车底数",
++                    "int",
++                    "列",
++                    True,
++                    True,
++                    "经济性下限",
++                ),
++                f(
++                    "scenario.max_fleet_total",
++                    "车底数上界",
++                    "int",
++                    "列",
++                    True,
++                    True,
++                    "通常等于配属总数",
++                ),
++                f(
++                    "scenario.fleet_step",
++                    "档位间隔 g",
++                    "int",
++                    "列",
++                    True,
++                    True,
++                    "各交路车底数须为其整数倍",
++                ),
++                f(
++                    "scenario.forecast_error_mape",
++                    "预测误差强度 η",
++                    "float",
++                    "",
++                    True,
++                    True,
++                    "误差带半宽",
++                ),
++                f(
++                    "scenario.weights",
++                    "成本权重",
++                    "dict",
++                    "",
++                    True,
++                    True,
++                    "alpha/beta1/beta2/gamma/delta",
++                ),
++                f(
++                    "scenario.hold_cost",
++                    "单位待班成本",
++                    "float|null",
++                    "",
++                    True,
++                    True,
++                    "必须为正有限数，null 报 E1004",
++                ),
+             ],
+         },
+         {
+             "id": "demand",
+             "title": "需求数据",
+             "fields": [
+-                f("demand.source", "数据来源", "str", "", True, True, "inline/csv/synthetic"),
+-                f("demand.path", "CSV 路径", "str", "", False, True, "source=csv 时必填"),
+-                f("demand.section_flow_peak_pax_per_h", "断面高峰客流", "dict", "人/h", True, True, "每峰 N−1 项"),
++                f(
++                    "demand.source",
++                    "数据来源",
++                    "str",
++                    "",
++                    True,
++                    True,
++                    "inline/csv/synthetic",
++                ),
++                f(
++                    "demand.path",
++                    "CSV 路径",
++                    "str",
++                    "",
++                    False,
++                    True,
++                    "source=csv 时必填",
++                ),
++                f(
++                    "demand.section_flow_peak_pax_per_h",
++                    "断面高峰客流",
++                    "dict",
++                    "人/h",
++                    True,
++                    True,
++                    "每峰 N−1 项",
++                ),
+             ],
+         },
+         {
+             "id": "experiment",
+             "title": "实验扫描设定",
+             "fields": [
+-                f("experiment.tau_steps_scan", "τ 扫描点", "list[int]", "步", False, True, "时滞对比实验"),
+-                f("experiment.umax_tph_scan", "u_max 扫描点", "list[float]", "列/h", False, True, "出库能力实验"),
+-                f("experiment.mape_scan", "MAPE 扫描点", "list[float]", "", False, True, "预测误差实验"),
+-                f("experiment.seeds", "随机种子", "list[int]", "", False, True, "多 seed 取均值"),
++                f(
++                    "experiment.tau_steps_scan",
++                    "τ 扫描点",
++                    "list[int]",
++                    "步",
++                    False,
++                    True,
++                    "时滞对比实验",
++                ),
++                f(
++                    "experiment.umax_tph_scan",
++                    "u_max 扫描点",
++                    "list[float]",
++                    "列/h",
++                    False,
++                    True,
++                    "出库能力实验",
++                ),
++                f(
++                    "experiment.mape_scan",
++                    "MAPE 扫描点",
++                    "list[float]",
++                    "",
++                    False,
++                    True,
++                    "预测误差实验",
++                ),
++                f(
++                    "experiment.seeds",
++                    "随机种子",
++                    "list[int]",
++                    "",
++                    False,
++                    True,
++                    "多 seed 取均值",
++                ),
+             ],
+         },
+     ]
++    groups.append(
++        {
++            "id": "extensions",
++            "title": "滚动与校准参数",
++            "fields": [
++                f(
++                    "scenario.reprep_steps",
++                    "回段整备步数",
++                    "int",
++                    "步",
++                    True,
++                    True,
++                    "回段后 1+reprep_steps 步进入待班",
++                ),
++                f(
++                    "scenario.b_init_total",
++                    "初始待班合计",
++                    "int",
++                    "列",
++                    False,
++                    True,
++                    "应等于各车场初始待班之和",
++                ),
++                f(
++                    "scenario.n_maint",
++                    "检修不可用车底",
++                    "int",
++                    "列",
++                    False,
++                    True,
++                    "从全队配属中扣除",
++                ),
++                f(
++                    "scenario.normalization",
++                    "固定归一化基准",
++                    "dict",
++                    "",
++                    False,
++                    True,
++                    "wait/crowd/km/hold；所有实验使用同一组",
++                ),
++                f(
++                    "scenario.initial",
++                    "各峰初始状态",
++                    "dict",
++                    "列",
++                    True,
++                    True,
++                    "fleet_per_routing/standby_per_depot；可给 online_per_depot",
++                ),
++                f(
++                    "demand.profile_params.temporal_shape",
++                    "按峰时间形状",
++                    "dict|list",
++                    "",
++                    False,
++                    True,
++                    "每峰 horizon_steps 个非负系数",
++                ),
++                f(
++                    "demand.service_groups",
++                    "OD 服务组定义",
++                    "list",
++                    "",
++                    False,
++                    True,
++                    "每组 id/routes；顺序对应 qg 各列",
++                ),
++                f(
++                    "demand.group_flow_pax_per_h",
++                    "真实服务组到达率",
++                    "dict",
++                    "人/h",
++                    False,
++                    True,
++                    "每峰 T×G；未给时采用带警告的嵌套断面代理",
++                ),
++            ],
++        }
++    )
+     return {"groups": groups}
+ 
+ 
+@@ -134,6 +512,10 @@
+         "E2003": "V3 校验失败：车底数不足或备用率过低",
+         "E2004": "V4 校验失败：目标高峰方案超过区段通过能力",
+         "E2005": "V5 校验失败：时段范围不足以覆盖出库提前期",
++        "E2006": "可用车底上限或初始总量校验失败",
++        "E2007": "折返能力校验失败",
++        "E2008": "初始待班口径校验失败",
++        "E3003": "求解器不可用或未找到可行整数解",
+         "E3001": "模型不可行，请检查 C6 时滞、C8 车队总量或 C10 区段能力",
+         "E3002": "求解超时，已返回当前最好解",
+         "E4001": "输出目录不可写",
+@@ -167,140 +549,216 @@
+ 
+ 
+ def run_case(
+-    config: str | Path | dict[str, Any] | CaseConfig,
+-    peak: str | None = None,
+-    progress_cb: ProgressCallback | None = None,
+-    time_limit_s: int = 180,
+-) -> dict[str, Any]:
++    config,
++    peak=None,
++    progress_cb=None,
++    time_limit_s=180,
++    mode="single",
++    forecast=None,
++    window=None,
++) -> dict:
++    import time
++    import math
++
+     cfg = _load_config(config)
+-    _notify(progress_cb, "读取配置")
+-
+-    if peak is None:
+-        peak = cfg.scenario.peaks[0]
+-    if peak not in cfg.scenario.peaks:
+-        raise ConfigError("E1003", f"未知峰名 {peak}，可选：{cfg.scenario.peaks}")
+-
+-    messages: list[str] = []
+-    if cfg.scenario.hold_cost is None:
+-        cfg.scenario = replace(cfg.scenario, hold_cost=1.0)
+-        messages.append("hold_cost 未标定，开发模式暂用占位值 1.0")
+-
+-    _notify(progress_cb, "参数校验")
++    if mode not in ("single", "rolling"):
++        raise ConfigError("E1003", "mode 必须为 single 或 rolling")
++    if (
++        not isinstance(time_limit_s, (int, float))
++        or not math.isfinite(time_limit_s)
++        or time_limit_s <= 0
++    ):
++        raise ConfigError("E1003", "time_limit_s 必须为正有限数")
++    if window is not None and (
++        not isinstance(window, int) or isinstance(window, bool) or window < 1
++    ):
++        raise ConfigError("E1003", "window 必须为正整数或 None")
++    _notify(progress_cb, "读取与校验配置")
+     report = validate_config(cfg)
+     if not report.passed:
+-        first = next((item for item in report.items if not item["pass"]), report.items[0])
+-        detail = "; ".join(item["detail"] for item in report.items if not item["pass"])
+-        raise ConfigError(first["code"], detail or first["name"])
+-
+-    _notify(progress_cb, "拓扑派生")
++        failed = [i for i in report.items if not i["pass"]]
++        raise ConfigError(
++            failed[0]["code"], "; ".join(i["name"] + i["detail"] for i in failed)
++        )
++    peak = peak or cfg.scenario.peaks[0]
++    if peak not in cfg.scenario.peaks:
++        raise ConfigError("E1003", f"未知峰名 {peak}")
+     topo = build_topology(cfg)
+-
+-    _notify(progress_cb, "需求与误差准备")
+-    seed = cfg.experiment.seeds[0] if cfg.experiment.seeds else 0
+-    demand_data = prepare_demand(cfg, peak, seed=seed)
+-    const = precompute(cfg, topo, demand_data["forecast"])
+-    init = _initial_state(cfg, peak)
+-    peak_req = {
+-        "peak": peak,
+-        "demand": demand_data["forecast"],
+-        "true_demand": demand_data["true"],
+-        "initial_fleet_per_routing": init["fleet_per_routing"],
+-        "initial_standby_per_depot": init["standby_per_depot"],
+-    }
+-
+-    _notify(progress_cb, "建立 MILP")
+-    prob, vars_ = build_model(cfg, topo, const, peak_req)
+-    apply_warm_start(vars_, cfg, topo, peak_req)
+-
+-    _notify(progress_cb, "CBC 求解")
+-    solve_result = solve(prob, time_limit_s=time_limit_s, warm_start=True)
+-    if solve_result.status == "infeasible":
+-        raise SolveError(
+-            "E3001",
+-            "模型不可行；优先松弛 C10 区段通过能力，其次检查 C6 时滞库存与 C8 车队总量",
++    const = precompute(cfg, topo)
++    inputs = prepare_inputs(cfg, topo, peak, forecast, mode)
++    refs = reference_costs(cfg, const, inputs)
++    messages = list(getattr(cfg, "messages", [])) + inputs["messages"]
++    if any(d.tau_steps is None and d.tau_min is None for d in cfg.depots):
++        messages.append(
++            "W_TAU_DEFAULT: 未指定的出库提前期按 0 步基线运行；真实场景请显式设置。"
+         )
+-
+-    _notify(progress_cb, "整理结果")
+-    results = evaluate(
+-        vars_,
++    messages.append(
++        "W_INITIAL_ALLOCATION: 初始在线车底未按车场指定时，按剩余配属比例及最大余数法分配，详见 params_used。"
++    )
++    h = cfg.scenario.horizon_steps
++    plan = empty_plan(cfg)
++    solves = []
++    qhat = []
++    ghat = []
++    prediction = inputs["initial"]
++    began = time.perf_counter()
++    for start in (range(1, h + 1) if mode == "rolling" else [1]):
++        if start - 1 in inputs["updates"]:
++            prediction = inputs["updates"][start - 1]
++        end = min(h, start + window - 1) if mode == "rolling" and window else h
++        req = {
++            "peak": peak,
++            "start": start,
++            "end": end,
++            "history": plan,
++            "demand": prediction["q"],
++            "group_demand": prediction["qg"],
++            "groups": inputs["groups"],
++            "refs": refs,
++        }
++        _notify(
++            progress_cb,
++            f"建立并求解 {'滚动第 '+str(start)+' 步' if mode=='rolling' else '全时域'}",
++        )
++        prob, v = build_model(cfg, topo, const, req)
++        # time_limit_s is the per-subproblem limit; this is recorded, not a hidden whole-run promise.
++        solved = solve_exact(prob, v, time_limit_s)
++        if solved.status == "infeasible":
++            raise SolveError("E3001", f"第 {start} 步模型不可行")
++        if not solved.feasible:
++            raise SolveError(
++                "E3003", f"第 {start} 步在时限内未找到可行整数解；未输出伪造的零解"
++            )
++        solves.append(solved)
++        for t in ([start] if mode == "rolling" else range(1, h + 1)):
++            append_step(plan, extract_step(v, t, cfg))
++            qhat.append(prediction["q"][t - 1])
++            ghat.append(prediction["qg"][t - 1])
++    baseline = None
++    if (
++        qhat != inputs["true"]
++        or ghat != inputs["true_groups"]
++        or (mode == "rolling" and window is not None)
++    ):
++        _notify(progress_cb, "计算完美预测基准与实际后悔值")
++        req = {
++            "peak": peak,
++            "demand": inputs["true"],
++            "group_demand": inputs["true_groups"],
++            "groups": inputs["groups"],
++            "refs": refs,
++        }
++        prob, v = build_model(cfg, topo, const, req)
++        base = solve_exact(prob, v, time_limit_s)
++        if base.status == "optimal":
++            baseline = base.objective
++        else:
++            messages.append("W_BASELINE_UNPROVEN: 完美预测基准未证最优，后悔值不计算。")
++    elif mode == "single" and solves[0].status == "optimal":
++        baseline = solves[0].objective
++    elif mode == "rolling" and all(s.status == "optimal" for s in solves):
++        baseline = solves[0].objective
++    result = evaluate(
++        plan,
+         cfg,
+         topo,
+         const,
+-        peak_req,
+-        solve_result=solve_result,
+-        validate_report=report,
+-        messages=messages,
++        inputs,
++        qhat,
++        ghat,
++        refs,
++        solves,
++        report,
++        messages,
++        peak,
++        mode,
++        window,
++        baseline,
+     )
+-
+-    _notify(progress_cb, "写结果与图片")
+-    out_dir = Path(cfg.output.dir)
+-    if not out_dir.is_absolute():
+-        out_dir = Path.cwd() / out_dir
+-    try:
+-        out_dir.mkdir(parents=True, exist_ok=True)
+-    except OSError as exc:
+-        raise SolveError("E4001", f"输出目录不可写：{out_dir}") from exc
+-
+-    figures: list[str] = []
+-    if cfg.output.write_figures:
+-        figures = plot_all(
+-            results,
+-            out_dir,
+-            fmt=cfg.output.figure_format,
+-            dpi=cfg.output.figure_dpi,
+-        )
+-    if cfg.output.write_json:
+-        (out_dir / f"{cfg.meta.case_id}_{peak}_results.json").write_text(
+-            json.dumps(results, ensure_ascii=False, indent=2),
+-            encoding="utf-8",
+-        )
+-    if cfg.output.write_csv:
+-        _write_timeseries_csv(results, out_dir / f"{cfg.meta.case_id}_{peak}_timeseries.csv")
+-
+-    results["figures"] = figures
+-    return results
+-
+-
+-def _write_timeseries_csv(results: dict[str, Any], path: Path) -> None:
++    result["solver"]["wall_time_s"] = time.perf_counter() - began
++    result["solver"]["time_limit_scope"] = "per_subproblem"
++    if (
++        mode == "single"
++        and abs(result["summary"]["objective"] - solves[0].objective) > 1e-6
++    ):
++        raise SolveError("E3003", "求解目标与独立结算不一致，已停止输出")
++    result["figures"] = []
++    if cfg.output.write_json or cfg.output.write_csv or cfg.output.write_figures:
++        out = Path(cfg.output.dir)
++        try:
++            out.mkdir(parents=True, exist_ok=True)
++            stem = f"{cfg.meta.case_id}_{peak}_{mode}"
++            if cfg.output.write_figures:
++                result["figures"] = plot_all(
++                    result, out / stem, cfg.output.figure_format, cfg.output.figure_dpi
++                )
++            if cfg.output.write_csv:
++                _write_timeseries_csv(result, out / (stem + "_timeseries.csv"))
++            if cfg.output.write_json:
++                (out / (stem + "_results.json")).write_text(
++                    json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False),
++                    encoding="utf-8",
++                )
++        except OSError as exc:
++            raise SolveError("E4001", str(exc)) from exc
++    _notify(progress_cb, "完成")
++    return result
++
++
++def _write_timeseries_csv(results, path):
+     ts = results["timeseries"]
+-    rows = [["t"]]
+-    for key in ("a_total", "s", "z"):
+-        if isinstance(ts[key], list):
+-            rows[0].append(key)
+-    for group in ("x", "u", "b"):
+-        for did in ts[group]:
+-            rows[0].append(f"{group}_{did}")
+-    for m in ts["F"]:
+-        rows[0].append(f"F_{m}")
+-    for m in ts["g"]:
+-        rows[0].append(f"g_{m}")
+-
+-    for i, t in enumerate(ts["t"]):
+-        row = [t]
+-        for key in ("a_total", "s", "z"):
+-            if isinstance(ts[key], list):
+-                row.append(ts[key][i])
+-        for group in ("x", "u", "b"):
+-            for did in ts[group]:
+-                row.append(ts[group][did][i])
+-        for m in ts["F"]:
+-            row.append(ts["F"][m][i])
+-        for m in ts["g"]:
+-            row.append(ts["g"][m][i])
+-        rows.append(row)
+-
+-    with path.open("w", encoding="utf-8", newline="") as fh:
+-        csv.writer(fh).writerows(rows)
++    columns = {"t": ts["t"], "a_total": ts["a_total"], "z": ts["z"]}
++    for group in ("a", "w", "x", "u", "b", "s", "F", "g1", "g2", "q_hat", "q_true"):
++        columns.update({f"{group}_{k}": v for k, v in ts[group].items()})
++    with path.open("w", encoding="utf-8-sig", newline="") as f:
++        writer = csv.writer(f)
++        writer.writerow(columns)
++        writer.writerows(zip(*columns.values()))
+ 
+ 
+ if __name__ == "__main__":
+     import argparse
+ 
+-    parser = argparse.ArgumentParser(description="城轨列车上线数量与交路滚动决策引擎")
+-    parser.add_argument("--config", default="data/line14.json")
+-    parser.add_argument("--peak", default=None)
+-    parser.add_argument("--time-limit-s", type=int, default=180)
++    parser = argparse.ArgumentParser(description="城轨列车上线与交路滚动决策")
++    parser.add_argument(
++        "--config", default=str(Path(__file__).parent / "data/line14.json")
++    )
++    parser.add_argument("--peak")
++    parser.add_argument("--mode", choices=["single", "rolling"], default="single")
++    parser.add_argument("--window", type=int)
++    parser.add_argument("--tau", type=int)
++    parser.add_argument("--forecast", help="D 方预测 JSON 路径")
++    parser.add_argument("--time-limit-s", type=float, default=180)
+     args = parser.parse_args()
+-
+-    result = run_case(args.config, peak=args.peak, time_limit_s=args.time_limit_s)
+-    print(json.dumps(result, ensure_ascii=False, indent=2))
++    try:
++        cfg = CaseConfig.from_json(args.config)
++        if args.tau is not None:
++            cfg.depots = [
++                replace(d, tau_steps=args.tau, tau_min=None) for d in cfg.depots
++            ]
++        fc = (
++            json.loads(Path(args.forecast).read_text(encoding="utf-8"))
++            if args.forecast
++            else None
++        )
++        result = run_case(
++            cfg,
++            peak=args.peak,
++            mode=args.mode,
++            window=args.window,
++            forecast=fc,
++            time_limit_s=args.time_limit_s,
++        )
++        print(
++            json.dumps(
++                {
++                    "status": result["status"],
++                    "summary": result["summary"],
++                    "messages": result["messages"],
++                },
++                ensure_ascii=False,
++                indent=2,
++            )
++        )
++    except (ConfigError, SolveError) as exc:
++        parser.exit(1, str(exc) + "\n")
+--- original/requirements.txt
++++ improved/requirements.txt
+@@ -1,12 +1,4 @@
+-# 运行依赖（Python 3.13）
+-
+-# ★ pulp 版本必须钉死在 3.3.2
+-#   直接 pip install pulp 会装到 4.0.0，而那个 wheel 里不含 CBC 可执行文件，
+-#   装上去之后 PULP_CBC_CMD 会在求解时报「cannot execute cbc」。
+-pulp==3.3.2
+-
+-numpy
+-pandas
+-matplotlib
+-
+-# tkinter 是 Python 自带的，不在 pip 里，无需安装。
++# Tested on Python 3.13; PuLP wheel includes CBC.
++pulp==3.3.0
++numpy>=2.2,<3
++matplotlib>=3.9,<4
+--- original/README.md
++++ improved/README.md
+@@ -1,43 +1,86 @@
+-# 城轨列车上线数量与交路滚动决策引擎
++# 城轨列车上线数量与交路滚动决策引擎 v1.8
+ 
+-本目录是 B（引擎开发）的交付物，包含：
++本版本在原 `rail_engine` 上完成模型修复、滚动闭环和可复现实验。默认数据取自返还包 v1.7 的合并配置。原始附件没有被修改。
+ 
+-- `engine/`：配置对象、拓扑派生、五项校验、C1-C13 MILP、CBC 求解、结果评价与出图。
+-- `run_case.py`：唯一服务入口，对 C 暴露 `describe_config()`、`describe_errors()`、`run_case()`。
+-- `experiments/`：τ / u_max / MAPE 三组扫描脚本。
+-- `data/`：深圳 14 号线与 Toy Line 两份通用性算例。
++建议先读 `修复说明与验收报告.md`，再运行示例。**本版本不能声称复现组长的黄金目标值**：交接包未给出 A 方实现、OD 服务组上车率和具体归一化基准。缺失项、采用的公开假设以及数值差异均在报告中列出。
+ 
+-## 运行
++## 快速运行
++
++推荐右键打开 PowerShell 后执行 `powershell -File .\启动模型.ps1`。脚本自动定位项目，优先复用项目自身或上一级的可用虚拟环境；没有可用环境时才创建并安装依赖。晚高峰使用 `powershell -File .\启动模型.ps1 -Peak evening -Tau 1`。
++
++本机开发时实际使用的环境是 `E:\chatgpt\rail_model_work\.venv`，位于项目上一级。此前对话给出的 `rail_engine_improved\.venv` 路径在未另行创建时不存在。直接使用 `启动模型.ps1` 可避免这类路径错误。
++
++需要 Python 3.13。Windows PowerShell 在解压后的目录执行：
+ 
+ ```powershell
+-python check_config.py
+-python run_case.py --config data/line14.json --peak morning
+-python experiments/exp1_lag.py --config data/line14.json
+-python check_genericity.py
++py -3.13 -m venv .venv
++.\.venv\Scripts\python.exe -m pip install -r requirements.txt
++.\.venv\Scripts\python.exe -X utf8 run_case.py --config data/line14.json --peak morning --tau 1
+ ```
+ 
+-`run_case.py` 也支持直接传配置路径或 dict：
++也可执行 `运行示例.ps1`：创建本项目虚拟环境、安装依赖、运行早晚高峰和回归测试。首次安装需要联网。生成文件在 `results/`，各峰和运行模式使用不同文件名。
++
++已附运行结果，不安装依赖也能直接查看 JSON、CSV 和 PNG。
++
++## 服务接口
+ 
+ ```python
+-import run_case
++from run_case import run_case, describe_config, describe_errors
+ 
+-results = run_case.run_case("data/toyline.json")
+-print(results["status"], results["summary"]["objective"])
++result = run_case("data/line14.json", peak="morning")  # 完美预测、全时域
++result = run_case(config_dict, peak="morning", mode="rolling",
++                  forecast=forecast_dict, window=None, time_limit_s=180)
+ ```
+ 
+-## 模块对应
++- `forecast=None` 按新接口契约使用真实需求，作为完美预测对照。
++- `forecast.q` 为完整 `[T][M]` 预测断面客流，单位人/h；`forecast.qg` 为 `[T][G]` 服务组上车率。
++- `forecast.at` 的键从 **0** 开始，表示当前决策时刻；每个值含完整全时域 `q/qg`。未更新的时刻沿用最近预测；历史决策不会改写。
++- `mape/seed` 仅用于记录。只有这两个字段、没有数组时，引擎使用真值并在 `messages` 中明确提示；不会暗中注入随机误差。
++- `window=None` 优化至高峰结束；`window=4` 等只看未来指定步数。短窗口存在末端效应，且可能无法提前足够时间唤醒车辆。
++- `time_limit_s` 是**每个优化子问题**的求解限时，含该子问题的割平面迭代；滚动总时间及完美预测基准时间另外记录。CBC 退出宽限最多 5 秒。
++- `progress_cb` 接收一个中文状态字符串；调用方自行处理 UI 线程安全。
++- 非法配置抛 `ConfigError`，求解失败抛 `SolveError`，均含 `code/detail`。超时但有经过复核的可行整数解返回 `timeout`；无可行解时抛错，不返回补零的假结果。
++- `status=optimal` 在滚动模式表示各次子问题都达到最优，不代表整个闭环方案是全时域最优。
+ 
+-| 文件 | 文档依据 |
+-| --- | --- |
+-| `engine/specs.py` | 接口契约 §3、§5.1 |
+-| `engine/topology.py` | 接口契约 §5.2、模型规范 §2.1/C10 |
+-| `engine/validate.py` | 参数清单 §6、错误码 E2001-E2005 |
+-| `engine/model_core.py` | 模型规范 §2.6、§3、§4、§5 |
+-| `engine/solve.py` | 接口契约 §5.4 |
+-| `engine/evaluate.py` | 接口契约 §4 |
+-| `engine/viz.py` | 接口契约 §5.7、§10.2 |
++详见 `模型实现口径.md`。
+ 
+-## 已知开发约定
++## 验证
+ 
+-- `line14.json` 的 `scenario.hold_cost` 当前为 `null`。`run_case` 在开发模式下自动使用占位值 `1.0`，并在 `results.messages` 中留痕；正式标定后写入真实值即可。
+-- 配置与 CSV 中只保存真实客流 `q`，预测误差由 `engine/model_core.prepare_demand()` 按 `forecast_error_mode` 在引擎内部添加。
++```powershell
++.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
++.\.venv\Scripts\python.exe -X utf8 check_config.py line14.json toyline.json
++.\.venv\Scripts\python.exe -X utf8 check_genericity.py
++.\.venv\Scripts\python.exe -X utf8 verify_engine.py --engine . --config data/line14.json
++.\.venv\Scripts\python.exe -X utf8 acceptance_check_v18.py results/validation/tau_3.json --config data/line14.json
++```
++
++`handover/` 中保留了组长的原始检查器，根目录同名检查器也保持原样。`acceptance_check_v18.py` 使用独立反算器 `audit_result.py`，补充了车队全状态守恒、C14、C15、成本复算和禁止同一步加车收车。原版 `acceptance_check.py` 对 **b0>0 且 τ>0** 的提前期检查存在误判，见报告；不要为了让这条错误断言通过而禁用初始待班车辆。
++
++## 三组实验
++
++```powershell
++.\.venv\Scripts\python.exe -X utf8 experiments/exp1_lag.py
++.\.venv\Scripts\python.exe -X utf8 experiments/exp2_umax.py
++.\.venv\Scripts\python.exe -X utf8 experiments/exp3_mape.py
++.\.venv\Scripts\python.exe -X utf8 experiments/exp3_mape.py --mode rolling
++.\.venv\Scripts\python.exe -X utf8 run_rolling_demo.py
++```
++
++`exp1` 为 τ=0/1/2/3；`exp2` 对每个车场统一设置扫描的列/h 值，固定 τ=1；`exp3` 为 5/10/20/30% × 5 个种子，固定 τ=1。所有实验固定真值与归一化基准，逐点保存配置、预测与结果。图上展示真实客流结算成本，误差棒为种子间样本标准差。
++
++实验预测生成器 `experiments/forecast_fixture.py` 是独立的合成测试夹具，固定一批随机数并随预测提前期缩短收敛，不属于 B 引擎的预测功能，也不是 D 方训练模型。
++
++## 文件布局
++
++- `engine/`：配置、拓扑、需求接口、模型、求解、结果结算、校验、绘图。
++- `run_case.py`：C 方唯一服务入口；不依赖 UI。
++- `data/`：返还包权威配置原样保留。
++- `tests/`：针对回流、提前期、预测接口、滚动衔接、复现性和错误处理的回归测试。
++- `results/validation/`：原版检查日志及增强审计。
++- `results/experiments/morning/`：三组实验、逐点配置/结果/预测、图表。
++- `results/rolling_demo/`：含真实预测更新的滚动示例。
++- `源码修改.diff`：对照最初提交版本的源码变更。
++
++## 使用范围
++
++这是按 15 分钟粒度进行的研究模型，输出各交路车底数量、车场唤醒/上线/回段计划。它不包含列车级时刻表、股道进路、列车交路接续及安全联锁验证。配置中的需求、里程等仍含合成或占位数据；正式论文结论须补齐实测需求、服务组数据、归一化和成本标定。
+--- original/audit_result.py
++++ improved/audit_result.py
+@@ -0,0 +1,210 @@
++"""独立于建模约束的结果审计：整数性、守恒、时滞、总车队及目标反算。"""
++
++from __future__ import annotations
++import math
++
++
++def audit_result(cfg, res, tol=1e-6):
++    failures = []
++
++    def ck(ok, msg):
++        if not ok:
++            failures.append(msg)
++
++    sc = cfg["scenario"]
++    ts = res["timeseries"]
++    pu = res["params_used"]
++    h = sc["horizon_steps"]
++    dt = sc["decision_period_min"]
++    rids = [r["id"] for r in cfg["routings"]]
++    dids = [d["id"] for d in cfg["depots"]]
++    init = sc["initial"][res["peak"]]
++    a0 = init["fleet_per_routing"]
++    b0 = init["standby_per_depot"]
++    tau = pu["tau_steps"]
++    rep = sc.get("reprep_steps", 0)
++    available = sum(d["fleet_size"] for d in cfg["depots"]) - sc.get("n_maint", 0)
++    ck(ts["t"] == list(range(1, h + 1)), "time index")
++    for key in ["a", "w", "x", "u", "b", "s"]:
++        ck(
++            set(ts[key]) == set(rids if key in ("a", "w") else dids),
++            f"{key} identifiers",
++        )
++        for ident, values in ts[key].items():
++            ck(len(values) == h, f"{key} length")
++            ck(
++                all(
++                    isinstance(v, (int, float))
++                    and math.isfinite(v)
++                    and v >= 0
++                    and abs(v - round(v)) < tol
++                    for v in values
++                ),
++                f"{key} integer/nonnegative",
++            )
++    cumulative = {d: 0 for d in dids}
++    last_change = None
++    for t in range(h):
++        total = sum(ts["a"][r][t] for r in rids)
++        ck(
++            total == ts["a_total"][t]
++            and total <= min(available, sc["max_fleet_total"]),
++            f"C4/C14 t={t+1}",
++        )
++        ck(
++            sum(ts["u"][d][t] for d in dids) == 0
++            or sum(ts["s"][d][t] for d in dids) == 0,
++            f"no simultaneous dispatch/return t={t+1}",
++        )
++        prev = sum(a0.values()) if t == 0 else ts["a_total"][t - 1]
++        ck(
++            total - prev == sum(ts["u"][d][t] - ts["s"][d][t] for d in dids),
++            f"C5 t={t+1}",
++        )
++        changed = any(
++            ts["w"][r][t] != (int(a0.get(r, 0) > 0) if t == 0 else ts["w"][r][t - 1])
++            for r in rids
++        )
++        ck(ts["z"][t] == int(changed), f"C9 exact indicator t={t+1}")
++        if changed:
++            ck(
++                last_change is None or t - last_change >= sc["min_routing_hold_steps"],
++                f"C9 hold t={t+1}",
++            )
++            last_change = t
++        for r in rids:
++            a = ts["a"][r][t]
++            ck(
++                a % sc["fleet_step"] == 0
++                and (a == 0 or a >= sc["min_fleet_per_routing"])
++                and ts["w"][r][t] == int(a > 0),
++                f"C2/C3 {r} t={t+1}",
++            )
++        for d in cfg["depots"]:
++            k = d["id"]
++            previous = b0.get(k, 0) if t == 0 else ts["b"][k][t - 1]
++            x = ts["x"][k][t - tau[k]] if t >= tau[k] else 0
++            returned = ts["s"][k][t - 1 - rep] if t > rep else 0
++            ck(
++                ts["b"][k][t] == previous + x + returned - ts["u"][k][t],
++                f"C6 {k} t={t+1}",
++            )
++            ck(ts["u"][k][t] <= pu["u_max_tph"][k] * dt / 60 + tol, f"C7 {k} t={t+1}")
++            cumulative[k] += ts["x"][k][t]
++            quota = d["fleet_size"] - b0.get(k, 0) - pu["initial_online_per_depot"][k]
++            ck(cumulative[k] <= quota, f"C8 {k} t={t+1}")
++        preparing = sum(
++            ts["x"][d][j] for d in dids for j in range(max(0, t - tau[d] + 1), t + 1)
++        )
++        returning = sum(
++            ts["s"][d][j] for d in dids for j in range(max(0, t - rep), t + 1)
++        )
++        standby = sum(ts["b"][d][t] for d in dids)
++        dormant = (
++            available - sum(a0.values()) - sum(b0.values()) - sum(cumulative.values())
++        )
++        ck(
++            total + preparing + returning + standby + dormant == available
++            and dormant >= 0,
++            f"fleet conservation t={t+1}",
++        )
++        for m in ts["F"]:
++            freq = sum(
++                60 * ts["a"][r["id"]][t] / r["cycle_time_min"]
++                for r in cfg["routings"]
++                if r["origin"] <= int(m) < r["terminus"]
++            )
++            ck(abs(freq - ts["F"][m][t]) < tol, f"C10 flow {m} t={t+1}")
++            hw = cfg["line"]["min_headway_s"]
++            shared = hw.get(
++                "shared_sections",
++                [
++                    s
++                    for s in range(1, len(cfg["line"]["stations"]))
++                    if sum(r["origin"] <= s < r["terminus"] for r in cfg["routings"])
++                    > 1
++                ],
++            )
++            ck(
++                freq <= 3600 / hw["shared" if int(m) in shared else "exclusive"] + tol,
++                f"C10 cap {m} t={t+1}",
++            )
++            for g, rho in [
++                ("g1", sc["crowding_rho_lower"]),
++                ("g2", sc["crowding_rho_upper"]),
++            ]:
++                expected = max(
++                    0, ts["q_hat"][m][t] - rho * cfg["line"]["capacity_pax"] * freq
++                )
++                ck(abs(expected - ts[g][m][t]) < tol, f"C11 {g} {m} t={t+1}")
++        for tb in cfg["turnbacks"]:
++            freq = sum(
++                60 * ts["a"][r["id"]][t] / r["cycle_time_min"]
++                for r in cfg["routings"]
++                if tb["station"] in (r["origin"], r["terminus"])
++            )
++            ck(freq <= tb["capacity_tph"] + tol, f'C15 station={tb["station"]} t={t+1}')
++    ck(res["summary"]["structure_changes"] == sum(ts["z"]), "structure_changes summary")
++    qbasis = "q_hat" if pu["objective_basis"] == "forecast" else "q_true"
++    recomputed_crowd = {}
++    for key, rho in (
++        ("crowd1_raw", sc["crowding_rho_lower"]),
++        ("crowd2_raw", sc["crowding_rho_upper"]),
++    ):
++        expected = sum(
++            max(
++                0.0,
++                ts[qbasis][m][t] - rho * cfg["line"]["capacity_pax"] * ts["F"][m][t],
++            )
++            for m in ts["F"]
++            for t in range(h)
++        )
++        recomputed_crowd[key] = expected
++        ck(
++            abs(res["cost_terms"][key] - expected) < tol,
++            key + " independently recomputed",
++        )
++    ct = res["cost_terms"]
++    refs = pu["normalization"]
++    wt = pu["weights"]
++    km = sum(
++        sum(ts["a"][r["id"]])
++        * 2
++        * sum(cfg["line"]["section_length_km"][r["origin"] - 1 : r["terminus"] - 1])
++        / r["cycle_time_min"]
++        * dt
++        for r in cfg["routings"]
++    )
++    hold = sum(map(sum, ts["b"].values())) + sum(
++        ts["x"][d][t - j]
++        for d in dids
++        for t in range(h)
++        for j in range(tau[d])
++        if t >= j
++    )
++    ck(abs(ct["km_raw"] - km) < tol, "cost km")
++    ck(ct["hold_raw"] == hold, "cost hold")
++    qkey = "qg_hat" if pu["objective_basis"] == "forecast" else "qg_true"
++    wait = 0.0
++    cycles = {r["id"]: r["cycle_time_min"] for r in cfg["routings"]}
++    for g in pu["service_groups"]:
++        for t in range(h):
++            f = sum(60 * ts["a"][r][t] / cycles[r] for r in g["routes"])
++            if f:
++                wait += ts[qkey][g["id"]][t] * dt / 60 / (2 * f)
++    ck(ct["wait_raw"] is None or abs(ct["wait_raw"] - wait) < tol, "cost wait")
++    if ct["wait_raw"] is not None:
++        objective = (
++            wt["alpha"] * wait / refs["wait"]
++            + (wt["beta1"] * ct["crowd1_raw"] + wt["beta2"] * ct["crowd2_raw"])
++            / refs["crowd"]
++            + wt["gamma"] * km / refs["km"]
++            + wt["delta"] * pu["hold_cost"] * hold / refs["hold"]
++        )
++        ck(abs(objective - res["summary"]["objective"]) < tol, "objective consistency")
++        if pu["mode"] == "single":
++            ck(
++                abs(objective - res["solver"]["objective"]) < tol,
++                "solver objective consistency",
++            )
++    return {"pass": not failures, "failures": failures}
+--- original/acceptance_check_v18.py
++++ improved/acceptance_check_v18.py
+@@ -0,0 +1,20 @@
++"""增强验收器：不修改 handover/ 的原始脚本。"""
++
++import argparse
++import json
++from pathlib import Path
++from audit_result import audit_result
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser(description="独立反算全部库存、C14/C15及求解目标")
++    ap.add_argument("results")
++    ap.add_argument("--config", required=True)
++    a = ap.parse_args()
++    try:
++        config = json.loads(Path(a.config).read_text(encoding="utf-8-sig"))
++        result = json.loads(Path(a.results).read_text(encoding="utf-8-sig"))
++        audit = audit_result(config, result)
++    except (ValueError, KeyError, TypeError, IndexError, OSError) as exc:
++        audit = {"pass": False, "failures": [f"结果或配置结构无效：{exc}"]}
++    print(json.dumps(audit, ensure_ascii=False, indent=2))
++    raise SystemExit(0 if audit["pass"] else 1)

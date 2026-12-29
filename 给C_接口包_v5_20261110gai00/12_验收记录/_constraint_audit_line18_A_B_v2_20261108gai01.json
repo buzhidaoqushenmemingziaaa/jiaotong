@@ -1,0 +1,302 @@
+{
+ "case": "line18",
+ "config": "_common_refs_cfg_line18_20261108gai00.json",
+ "fingerprint_match": true,
+ "tolerance": 1e-06,
+ "sides": {
+  "A": {
+   "raw": {
+    "raw_ok": true,
+    "raw_problems": []
+   },
+   "constraints": {
+    "C1C2": {
+     "spec": "a{t,r} ∈ K{r}",
+     "check": "档位集合成员性（λ 唯一+映射的等价形式）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C3": {
+     "spec": "a_min·w ≤ a ≤ a_max·w",
+     "check": "逐时段逐交路",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C4": {
+     "spec": "a{t} = Σ{r} a{t,r}",
+     "check": "派生量重建（恒等式，不作为独立检查）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": null
+    },
+    "C14": {
+     "spec": "a{t} ≤ n_avail",
+     "check": "n_avail=56",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C5": {
+     "spec": "a{t}−a{t−1}=Σu−Σs（t=0 用初始在线）",
+     "check": "允许首步净收车",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C6": {
+     "spec": "b{t,d}=b{t−1,d}+x{t−τ,d}+s{t−1−reprep,d}−u{t,d}",
+     "check": "逐车场逐时段（含 τ 到达与回流）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C7": {
+     "spec": "u ≤ U_step = u_max·Δ/60",
+     "check": "列/步",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8": {
+     "spec": "Σx{t,d} ≤ I0(d)",
+     "check": "初始休眠库存",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8b": {
+     "spec": "Σs{t,d} ≤ a{t−1}",
+     "check": "禁免费循环",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8c": {
+     "spec": "同一步 Σu 与 Σs 不得同时为正（全线）",
+     "check": "人为简化假设，须在论文声明",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C9": {
+     "spec": "任意 Δmin 步内 Δw 至多一次",
+     "check": "Δmin=4",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C10": {
+     "spec": "Σ A·60·a/T ≤ 3600/h_min",
+     "check": "逐时段逐区段",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C15": {
+     "spec": "Σ{r: s∈{起点,终点}} 60a/T ≤ Cap_s",
+     "check": "按折返资源聚合",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C11": {
+     "spec": "g1=max(0,q−ρ1CF)、g2=max(0,q−ρ2CF)、g2≤g1",
+     "check": "由共享 q 与方案频率**重建缺口**（未与保存的 g / 结算分项对照）",
+     "q_source": "生效配置派生的共享断面客流",
+     "reconstructed_g1_sum": 0.0,
+     "reconstructed_g2_sum": 0.0,
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C12": {
+     "spec": "初始分解 n−m=A0+b0+P0+E0+I0；首步 atot=a0+u−s",
+     "check": "允许首步净收车（不再要求单调）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C13": {
+     "spec": "a/x/u/s/b 非负整数、w 二元",
+     "check": "原始数据校验阶段已判类型与整数性",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "r0on": {
+     "spec": "r0 全程开行（A 侧建模条件）",
+     "check": "仅 A 侧模型强制",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    }
+   }
+  },
+  "B": {
+   "raw": {
+    "raw_ok": true,
+    "raw_problems": []
+   },
+   "constraints": {
+    "C1C2": {
+     "spec": "a{t,r} ∈ K{r}",
+     "check": "档位集合成员性（λ 唯一+映射的等价形式）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C3": {
+     "spec": "a_min·w ≤ a ≤ a_max·w",
+     "check": "逐时段逐交路",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C4": {
+     "spec": "a{t} = Σ{r} a{t,r}",
+     "check": "派生量重建（恒等式，不作为独立检查）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": null
+    },
+    "C14": {
+     "spec": "a{t} ≤ n_avail",
+     "check": "n_avail=56",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C5": {
+     "spec": "a{t}−a{t−1}=Σu−Σs（t=0 用初始在线）",
+     "check": "允许首步净收车",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C6": {
+     "spec": "b{t,d}=b{t−1,d}+x{t−τ,d}+s{t−1−reprep,d}−u{t,d}",
+     "check": "逐车场逐时段（含 τ 到达与回流）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C7": {
+     "spec": "u ≤ U_step = u_max·Δ/60",
+     "check": "列/步",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8": {
+     "spec": "Σx{t,d} ≤ I0(d)",
+     "check": "初始休眠库存",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8b": {
+     "spec": "Σs{t,d} ≤ a{t−1}",
+     "check": "禁免费循环",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C8c": {
+     "spec": "同一步 Σu 与 Σs 不得同时为正（全线）",
+     "check": "人为简化假设，须在论文声明",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C9": {
+     "spec": "任意 Δmin 步内 Δw 至多一次",
+     "check": "Δmin=4",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C10": {
+     "spec": "Σ A·60·a/T ≤ 3600/h_min",
+     "check": "逐时段逐区段",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C15": {
+     "spec": "Σ{r: s∈{起点,终点}} 60a/T ≤ Cap_s",
+     "check": "按折返资源聚合",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C11": {
+     "spec": "g1=max(0,q−ρ1CF)、g2=max(0,q−ρ2CF)、g2≤g1",
+     "check": "由共享 q 与方案频率**重建缺口**（未与保存的 g / 结算分项对照）",
+     "q_source": "生效配置派生的共享断面客流",
+     "reconstructed_g1_sum": 6997.833927147047,
+     "reconstructed_g2_sum": 0.0,
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C12": {
+     "spec": "初始分解 n−m=A0+b0+P0+E0+I0；首步 atot=a0+u−s",
+     "check": "允许首步净收车（不再要求单调）",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "C13": {
+     "spec": "a/x/u/s/b 非负整数、w 二元",
+     "check": "原始数据校验阶段已判类型与整数性",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    },
+    "r0on": {
+     "spec": "r0 全程开行（A 侧建模条件）",
+     "check": "仅 A 侧模型强制",
+     "max_violation": 0.0,
+     "at": null,
+     "n": 0,
+     "pass": true
+    }
+   }
+  }
+ }
+}

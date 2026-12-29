@@ -1,0 +1,27 @@
+{
+ "case": "SZ14",
+ "param": "alpha",
+ "peak": "morning",
+ "points": [
+  {
+   "x": 0.2,
+   "objective": 0.08205078124696831,
+   "engine_objective": 0.10343704185387033,
+   "forecast": null,
+   "cost_km": 4572.367114519055,
+   "cost_wait": 6989.427929253788,
+   "peak_online": 32,
+   "regret": 3.0596553843858463e-10
+  },
+  {
+   "x": 0.5,
+   "objective": 0.10677913938642264,
+   "engine_objective": 0.12938699964319308,
+   "forecast": null,
+   "cost_km": 4972.376591093468,
+   "cost_wait": 5993.562089878092,
+   "peak_online": 33,
+   "regret": -1.841525286008399e-09
+  }
+ ]
+}
