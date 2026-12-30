@@ -43,8 +43,10 @@ export interface TimetableRoute extends RoutingSpec {
   oneWayMin: number
   /** 终点站的停留时间（min），含终点站停站和折返。周期 = 2·单程 + 2·停留 */
   turnbackMin: number
-  /** 覆盖站序号（0 起），从起点站到终点站 */
+  /** 覆盖站序号（0 起），从起点站到终点站，连续 */
   stationIdx: number[]
+  /** 各覆盖站的累计里程（km，自线路起点起），与 stationIdx 一一对应 */
+  km: number[]
   /** 各覆盖站的到点时刻（相对始发，min），起点站为 0 */
   arriveMin: number[]
   /** 各覆盖站的发点时刻（相对始发，min）；终点站没有发点，这里记的是它的到点时刻 */
@@ -196,6 +198,7 @@ export function buildTimetable(opts: {
       oneWayMin,
       turnbackMin,
       stationIdx,
+      km: stationIdx.map((s) => topo.cumKm[s] ?? 0),
       arriveMin,
       departMin,
     })
@@ -214,4 +217,111 @@ export function buildTimetable(opts: {
     }
   }
   return out
+}
+
+export type TripState = 'run' | 'dwell' | 'turnback'
+
+/** 某一时刻一辆在线列车的位置 */
+export interface TrainPos {
+  trip: Trip
+  route: TimetableRoute
+  /** 里程位置（km，自线路起点起） */
+  km: number
+  /** +1 沿线路向终点站，-1 向起点站；停站时取进站的方向 */
+  dir: 1 | -1
+  state: TripState
+  /** 正在停站或折返的站序号（0 起）；运行中为 null */
+  station: number | null
+  /** 下一站的站序号（0 起）；折返中或已回到起点站时为 null */
+  next: number | null
+}
+
+/**
+ * nowMin 这一时刻在线的列车（dep ≤ nowMin < end）及其位置。rid 不为空时只取该交路。
+ * 一趟车回到起点站之后、周期结束之前的那段停留也算在线，车停在起点站上。
+ */
+export function trainsAt(tm: Timetable, nowMin: number, rid: string | null = null): TrainPos[] {
+  const routeOf = new Map(tm.routes.map((r) => [r.id, r]))
+  const out: TrainPos[] = []
+  for (const trip of tm.trips) {
+    if (rid && trip.rid !== rid) continue
+    if (nowMin < trip.dep || nowMin >= trip.end) continue
+    const route = routeOf.get(trip.rid)
+    if (!route) continue
+    // stationIdx 是连续的站序号，所以可以用首站做下标换算
+    const kmOf = (s: number) => route.km[s - route.stationIdx[0]] ?? 0
+    const pts = trip.pts
+    const last = pts[pts.length - 1]
+    if (!last) continue
+
+    if (nowMin >= last[0]) {
+      out.push({ trip, route, km: kmOf(last[1]), dir: -1, state: 'turnback', station: last[1], next: null })
+      continue
+    }
+
+    // 找到包含 nowMin 的折线段 [pts[i-1], pts[i])
+    let i = 1
+    while (i < pts.length && pts[i][0] <= nowMin) i++
+    const [t0, s0] = pts[i - 1]
+    const [t1, s1] = pts[i]
+    if (s0 === s1) {
+      // 平段：停站，或终点折返
+      const prev = pts[i - 2]?.[1]
+      const dir: 1 | -1 = prev === undefined || s0 >= prev ? 1 : -1
+      const terminus = route.stationIdx[route.stationIdx.length - 1]
+      out.push({
+        trip,
+        route,
+        km: kmOf(s0),
+        dir,
+        state: s0 === terminus ? 'turnback' : 'dwell',
+        station: s0,
+        next: null,
+      })
+      continue
+    }
+
+    // 运行中：在两站之间按时间线性插值
+    const f = t1 > t0 ? (nowMin - t0) / (t1 - t0) : 1
+    const k0 = kmOf(s0)
+    const k1 = kmOf(s1)
+    out.push({ trip, route, km: k0 + (k1 - k0) * f, dir: s1 > s0 ? 1 : -1, state: 'run', station: null, next: s1 })
+  }
+  return out
+}
+
+export interface StopRow {
+  /** 站序号（0 起） */
+  station: number
+  /** 到点（min，自时段起点起）；始发站没有 */
+  arrive: number | null
+  /** 发点（min，自时段起点起）；终到站没有 */
+  depart: number | null
+  /** depart：始发；pass：到发同一时刻；dwell：停站；turnback：终点折返；arrive：终到 */
+  kind: 'depart' | 'pass' | 'dwell' | 'turnback' | 'arrive'
+}
+
+/** 一趟车的逐站到发时刻，按时间顺序（先去程后回程，所以同一站会出现两次） */
+export function tripStops(trip: Trip): StopRow[] {
+  let terminus = -1
+  for (const [, s] of trip.pts) if (s > terminus) terminus = s
+  const rows: StopRow[] = []
+  let i = 0
+  while (i < trip.pts.length) {
+    const s = trip.pts[i][1]
+    let j = i
+    while (j + 1 < trip.pts.length && trip.pts[j + 1][1] === s) j++
+    const first = trip.pts[i][0]
+    const last = trip.pts[j][0]
+    const firstGroup = i === 0
+    const lastGroup = j === trip.pts.length - 1
+    let kind: StopRow['kind']
+    if (firstGroup) kind = 'depart'
+    else if (lastGroup) kind = 'arrive'
+    else if (last > first) kind = s === terminus ? 'turnback' : 'dwell'
+    else kind = 'pass'
+    rows.push({ station: s, arrive: firstGroup ? null : first, depart: lastGroup ? null : last, kind })
+    i = j + 1
+  }
+  return rows
 }

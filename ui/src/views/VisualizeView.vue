@@ -27,7 +27,14 @@ import { VideoPlay, VideoPause, RefreshLeft } from '@element-plus/icons-vue'
 import { useSolveStore } from '@/stores/solve'
 import { useCasesStore } from '@/stores/cases'
 import AnimCanvas from '@/components/visualize/AnimCanvas.vue'
-import { buildTimetable, type RoutingSpec, type TimetableRoute } from '@/components/visualize/timetable'
+import {
+  buildTimetable,
+  trainsAt,
+  tripStops,
+  type RoutingSpec,
+  type StopRow,
+  type TimetableRoute,
+} from '@/components/visualize/timetable'
 import { inventoryOf } from '@/domain/inventory'
 import { fmt } from '@/domain/format'
 
@@ -283,10 +290,138 @@ function heatOption(
 /** 运行图默认显示的分钟数。停站平段很短，铺满全程看不清，所以先看前一段，可缩放到全程 */
 const VIEW_MIN = 120
 
-/** 当前播放时刻（min），用于运行图上的"现在"竖线 —— 与动画 Tab 共用 animStep */
-const nowMin = computed(
-  () => animStep.value * dtMin.value + (animSubframe.value / animSubframes) * dtMin.value,
+// ---------- 时间轴：动画播放、运行图的「现在」线和「当前时段」共用 ----------
+
+/** 当前时刻：自时段起点起的分钟数。动画按它连续播放，其它图按它所在的时段走 */
+const nowMin = ref(0)
+const totalMin = computed(() => (hasResult.value ? T.value * dtMin.value : 0))
+/** 当前时刻所在的时段序号（0 起） */
+const animStep = computed(() =>
+  dtMin.value > 0 ? Math.max(0, Math.min(T.value - 1, Math.floor(nowMin.value / dtMin.value))) : 0,
 )
+
+const animPlaying = ref(false)
+/** 倍速：1 秒真实时间走多少秒模拟时间。60× 时 1 秒走 1 分钟，4 小时的窗口 4 分钟播完 */
+const speed = ref(60)
+const SPEED_OPTIONS = [10, 30, 60, 120, 300]
+const TICK_MS = 33
+let animTimer: number | null = null
+let lastTickAt = 0
+
+/**
+ * 用定时器推进时钟，不用 requestAnimationFrame：有的内嵌浏览器在页面可见时也不触发 rAF
+ * （实测 ZCode 内置浏览器就是这样，只有截图时才画一帧），那样动画会一动不动。
+ * 每秒 30 次对这个动画足够平滑。
+ */
+function tick() {
+  if (!animPlaying.value) return
+  const now = performance.now()
+  // 两拍之间最多按 1 秒算：页面从后台回来时不要一步跳很远；
+  // 定时器被节流到每秒一拍的环境里（有的内嵌浏览器就是这样），速度也还是对的
+  const dt = lastTickAt ? Math.min(now - lastTickAt, 1000) : 0
+  lastTickAt = now
+  const total = totalMin.value
+  nowMin.value = total > 0 ? (nowMin.value + (dt / 60000) * speed.value) % total : 0
+  animTimer = window.setTimeout(tick, TICK_MS)
+}
+
+function playAnim() {
+  if (animPlaying.value || totalMin.value <= 0) return
+  animPlaying.value = true
+  lastTickAt = 0
+  tick()
+}
+
+function pauseAnim() {
+  animPlaying.value = false
+  if (animTimer !== null) {
+    clearTimeout(animTimer)
+    animTimer = null
+  }
+  updateNowLine(true)
+}
+
+/** 播放按钮：先把页面带到动画 Tab，再开始播 */
+function startAnim() {
+  if (activeTab.value !== 'anim') {
+    activeTab.value = 'anim'
+    nextTick(playAnim)
+    return
+  }
+  playAnim()
+}
+
+function resetAnim() {
+  pauseAnim()
+  nowMin.value = 0
+}
+
+/** 运行图上的「当前时刻」竖线跟着走（只更新这一条 series，不重绘整图） */
+let lastNowLineAt = 0
+function updateNowLine(force = false) {
+  if (activeTab.value !== 'space' || !hasResult.value || !hasLine.value) return
+  const chart = charts.get('chart-space')
+  const el = document.getElementById('chart-space')
+  if (!chart || chart.getDom() !== el) return
+  // 播放时每秒变几十次，竖线 100 毫秒更新一次就够了
+  const t = Date.now()
+  if (!force && t - lastNowLineAt < 100) return
+  lastNowLineAt = t
+
+  // 运行图默认只显示前一段，现在线走出可视范围时把时间窗口平移过去（窗口宽度不变）
+  const total = totalMin.value
+  if (total > 0) {
+    const pct = (nowMin.value / total) * 100
+    const zooms = (chart.getOption().dataZoom ?? []) as { start?: number; end?: number }[]
+    const start = zooms[0]?.start ?? 0
+    const end = zooms[0]?.end ?? 100
+    if (pct < start || pct > end) {
+      const width = Math.max(1, end - start)
+      const newStart = Math.max(0, Math.min(100 - width, pct - width * 0.1))
+      const next = { start: newStart, end: newStart + width }
+      chart.setOption({ dataZoom: [next, next] })
+    }
+  }
+  chart.setOption({ series: [nowLineSeries()] })
+}
+watch(nowMin, () => updateNowLine())
+
+/** 换了结果（时段数变了）：停下播放，时间拨回起点 */
+watch(totalMin, (total) => {
+  if (nowMin.value >= total) nowMin.value = 0
+})
+
+// ---------- Tab 2：列车在线动画 ----------
+
+const ridFilterRaw = ref('')
+const ridFilter = computed(() => ridFilterRaw.value || null)
+/** 当前时刻在线的列车和位置 */
+const trains = computed(() => (hasLine.value ? trainsAt(timetable.value, nowMin.value, ridFilter.value) : []))
+/** 当前时段后端的在线车底合计，和画面上的车数对照 */
+const aTotalNow = computed<number | null>(() => ts.value.a_total?.[animStep.value] ?? null)
+/** 各交路的起点站和终点站（0 起） */
+const turnStations = computed<number[]>(() => [
+  ...new Set(timetable.value.routes.flatMap((r) => [r.stationIdx[0], r.stationIdx[r.stationIdx.length - 1]])),
+])
+
+const selectedKey = ref<string | null>(null)
+const selectedTrip = computed(
+  () => timetable.value.trips.find((t) => `${t.rid}-${t.seq}` === selectedKey.value) ?? null,
+)
+const selectedRows = computed(() => (selectedTrip.value ? tripStops(selectedTrip.value) : []))
+
+const KIND_TEXT: Record<StopRow['kind'], string> = {
+  depart: '始发',
+  pass: '—',
+  dwell: '停站',
+  turnback: '折返',
+  arrive: '终到',
+}
+
+/** 停留时长，按秒显示；只有到点或只有发点的显示「—」 */
+function dwellText(row: StopRow): string {
+  return row.arrive !== null && row.depart !== null ? `${Math.round((row.depart - row.arrive) * 60)} 秒` : '—'
+}
 
 function nowLineSeries(): any {
   const n = Math.max(1, topology.value.stations.length)
@@ -388,6 +523,8 @@ function renderSpaceTime() {
     series,
   }
   chart.setOption(opt, true)
+  // 当前时刻可能不在默认窗口里，补一次现在线（必要时窗口会平移过去）
+  updateNowLine(true)
 }
 
 /** 在线车底校核副图（各交路堆叠 + a_total 红线，验收硬标准用） */
@@ -647,65 +784,9 @@ function onResize() {
 window.addEventListener('resize', onResize)
 onUnmounted(() => {
   window.removeEventListener('resize', onResize)
+  if (animTimer !== null) clearTimeout(animTimer)
   charts.forEach((c) => c.dispose())
   charts.clear()
-})
-
-// ---------- Tab 2：动画控制 ----------
-
-const animPlaying = ref(false)
-const animStep = ref(0)
-const animSubframes = 8
-const animSubframe = ref(0)
-let animTimer: number | null = null
-
-function startAnim() {
-  if (!hasResult.value || animPlaying.value) return
-  // Tab 门禁：el-tab-pane 默认懒渲染，动画 Tab 未激活时 AnimCanvas 组件还没挂载
-  // 如果此时启动 tickAnim，step/subframe 在变但没人在 watch 画 → 用户点播放没反应
-  if (activeTab.value !== 'anim') {
-    activeTab.value = 'anim'
-    nextTick(() => {
-      animPlaying.value = true
-      tickAnim()
-    })
-    return
-  }
-  animPlaying.value = true
-  tickAnim()
-}
-function pauseAnim() {
-  animPlaying.value = false
-  if (animTimer !== null) { clearTimeout(animTimer); animTimer = null }
-}
-function resetAnim() {
-  pauseAnim()
-  animStep.value = 0
-  animSubframe.value = 0
-}
-function gotoStep(i: number | number[] | undefined) {
-  pauseAnim()
-  if (typeof i !== 'number') return
-  animStep.value = Math.max(0, Math.min(T.value - 1, i))
-  animSubframe.value = 0
-}
-
-function tickAnim() {
-  if (!animPlaying.value) return
-  animSubframe.value++
-  if (animSubframe.value >= animSubframes) {
-    animSubframe.value = 0
-    animStep.value++
-    if (animStep.value >= T.value) animStep.value = 0
-  }
-  animTimer = window.setTimeout(tickAnim, 120)
-}
-
-/** 运行图上的"当前时刻"竖线随动画播放移动（只更新这一条 series，不重绘整图） */
-watch([animStep, animSubframe], () => {
-  const chart = charts.get('chart-space')
-  if (activeTab.value !== 'space' || !chart || !hasResult.value || !hasLine.value) return
-  chart.setOption({ series: [nowLineSeries()] })
 })
 
 /** 客流 vs 运力的断面图跟着当前时段走 */
@@ -734,24 +815,27 @@ watch(animStep, () => {
         :title="`前端没有打包算例 ${solveStore.caseId} 的线路配置，无法绘制线路相关的图。运行 npm run sync:cases`"
       />
 
-      <!-- 时段控制条（与动画 Tab 共用），客流图也跟着它走 -->
+      <!-- 时间轴控制条：动画按它连续播放，运行图的「现在」线和客流图也跟着它走 -->
       <div class="anim-bar">
         <div class="anim-info">
-          时段：<b>{{ timeLabel(animStep + 1) }}</b>（第 {{ animStep + 1 }} / {{ T }} 步）
-          <span class="anim-note">起始时刻按 0{{ START_HOUR }}:00 显示</span>
+          时刻 <b>{{ minLabel(nowMin) }}</b>（第 {{ animStep + 1 }} / {{ T }} 步）
+          <span class="anim-note">起始时刻按 0{{ START_HOUR }}:00 显示；倍速是 1 秒走多少秒</span>
         </div>
         <div class="anim-controls">
+          <el-select v-model="speed" size="small" class="speed-select" aria-label="播放倍速">
+            <el-option v-for="s in SPEED_OPTIONS" :key="s" :label="`${s}×`" :value="s" />
+          </el-select>
           <el-button :icon="VideoPause" circle size="small" @click="pauseAnim" />
           <el-button :icon="VideoPlay" type="primary" circle size="small" @click="startAnim" />
           <el-button :icon="RefreshLeft" circle size="small" @click="resetAnim" />
           <el-slider
-            v-model="animStep"
+            v-model="nowMin"
             :min="0"
-            :max="Math.max(0, T - 1)"
+            :max="totalMin"
             :step="1"
             :show-tooltip="false"
-            style="width: 220px"
-            @change="gotoStep"
+            class="time-slider"
+            @input="pauseAnim"
           />
         </div>
       </div>
@@ -775,19 +859,72 @@ watch(animStep, () => {
 
         <!-- Tab 2：列车动画 -->
         <el-tab-pane label="列车在线动画" name="anim">
-          <el-alert type="warning" :closable="false" show-icon class="warn-alert">
-            列车的<b>位置是近似分布</b>（后端没有返回逐列车的轨迹）；<b>在线车底数取自 timeseries.a_total，精确一致</b>。
-          </el-alert>
-          <AnimCanvas
-            :step="animStep"
-            :subframe="animSubframe"
-            :subframes="animSubframes"
-            :timeseries="ts"
-            :topology="topology"
-            :route-ids="routeIds"
-            :route-color="routeColor"
-            :dt-min="dtMin"
-          />
+          <template v-if="hasLine">
+            <div class="anim-toolbar">
+              <div class="anim-readout">
+                <span>在线 <b>{{ trains.length }}</b> 列<template v-if="ridFilter">（已筛选交路）</template></span>
+                <span>后端本时段 a_total：<b>{{ aTotalNow ?? '未提供' }}</b> 列</span>
+                <span class="anim-legend">
+                  <i class="swatch" :style="{ background: '#2f6fd6' }" />上方：开往终点站方向
+                  <i class="swatch" :style="{ background: '#e8862d' }" />下方：开往起点站方向
+                  <i class="swatch hollow" />空心 = 停站或折返中
+                </span>
+              </div>
+              <el-select v-model="ridFilterRaw" size="small" clearable placeholder="全部交路" class="rid-select">
+                <el-option v-for="r in timetable.routes" :key="r.id" :label="nameOfRid[r.id] ?? r.id" :value="r.id" />
+              </el-select>
+            </div>
+
+            <AnimCanvas
+              :trains="trains"
+              :topology="topology"
+              :turn-stations="turnStations"
+              :route-names="nameOfRid"
+              :selected-key="selectedKey"
+              :time-label="minLabel"
+              @select="selectedKey = $event"
+            />
+
+            <el-alert
+              v-if="timetable.trips.length === 0"
+              type="info"
+              :closable="false"
+              show-icon
+              class="warn-alert"
+              title="当前结果没有在线车底（timeseries.a），还原不出列车。ε 模式的结果就是这样。"
+            />
+
+            <div class="tab-note">
+              列车位置由 <b>timeseries.a(t)、交路周期、区间运行时分和停站时间</b> 还原，不是后端返回的逐列车轨迹；
+              编号（如 r0·03）是还原时生成的序号，不是真实车次。每趟车只跑一个往返。
+              高峰开始时已经在线的车不在结果里，所以<b>开头车数比 a_total 少</b>，大约一个交路周期后才对上。
+              悬停看状态，点击列车块可以看它的到发时刻表。
+            </div>
+
+            <template v-if="selectedTrip">
+              <div class="sub-title">
+                {{ selectedTrip.code }} · {{ nameOfRid[selectedTrip.rid] ?? selectedTrip.rid }}　的到发时刻表
+                <el-button link size="small" @click="selectedKey = null">收起</el-button>
+              </div>
+              <el-table :data="selectedRows" size="small" border max-height="320">
+                <el-table-column label="车站" min-width="150">
+                  <template #default="{ row }">{{ row.station + 1 }} {{ topology.stations[row.station] }}</template>
+                </el-table-column>
+                <el-table-column label="到点" width="90">
+                  <template #default="{ row }">{{ row.arrive === null ? '—' : minLabel(row.arrive) }}</template>
+                </el-table-column>
+                <el-table-column label="发点" width="90">
+                  <template #default="{ row }">{{ row.depart === null ? '—' : minLabel(row.depart) }}</template>
+                </el-table-column>
+                <el-table-column label="停留" width="90">
+                  <template #default="{ row }">{{ dwellText(row) }}</template>
+                </el-table-column>
+                <el-table-column label="说明" width="80">
+                  <template #default="{ row }">{{ KIND_TEXT[row.kind as StopRow['kind']] }}</template>
+                </el-table-column>
+              </el-table>
+            </template>
+          </template>
         </el-tab-pane>
 
         <!-- Tab 3：车底运用 -->
@@ -872,6 +1009,47 @@ watch(animStep, () => {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.speed-select {
+  width: 84px;
+}
+.time-slider {
+  width: 280px;
+}
+.anim-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+.anim-readout {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.anim-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin: 0 2px 0 8px;
+  border-radius: 4px;
+}
+.swatch.hollow {
+  background: #fff;
+  border: 1.5px solid #909399;
+}
+.rid-select {
+  width: 260px;
 }
 .echart-box {
   width: 100%;
