@@ -13,8 +13,8 @@ import type { ApiErrorBody, ReferenceSettlement, SolveRequest, SolveResult, Task
  *     看到 done 之后再取 /api/result/{id}。任务失败时没有结果，只有 error{code,message}。
  *  3. 轮询器内置于 store：setTimeout 递归（不用 setInterval，响应慢也不会重叠），
  *     约 1s 一跳，done/failed 即止；防重入靠 polling 开关。
- *     组件卸载时视图调 stopPolling()（任务在后端照跑）；回页 onMounted 见
- *     running 再 startPolling() 即可续上。
+ *     轮询跟着任务走：submit 成功、或启动时接回正在跑的任务，就自动开始；
+ *     离开求解页也不停，这样结果页、可视化页才能等到任务完成。
  *  4. 进度是 0~100（后端按百分数给）；日志是 {t,msg} 对象数组。
  *  5. 任务号存在浏览器里：正式算例一次求解要一两分钟，误刷新页面后能接回正在跑的任务，
  *     或把已完成的结果从后端重新取回来（后端重启后任务会丢，那就回到 idle）。
@@ -93,7 +93,7 @@ export const useSolveStore = defineStore('solve', () => {
     lastPlain.value = { caseId: r.case_id, peak: r.peak, settlement: r.reference_settlement }
   }
 
-  /** 启动时接回上次的任务：正在跑的等视图调 startPolling；已完成的直接把结果取回来 */
+  /** 启动时接回上次的任务：正在跑的接着轮询；已完成的直接把结果取回来 */
   async function restore() {
     let saved: SavedTask | null = null
     try {
@@ -108,6 +108,7 @@ export const useSolveStore = defineStore('solve', () => {
     if (saved.status === 'running') {
       status.value = 'running'
       stage.value = '接回上次的任务'
+      startPolling()
       return
     }
     try {
@@ -126,7 +127,7 @@ export const useSolveStore = defineStore('solve', () => {
   }
 
   /**
-   * 提交 /api/solve 建任务。成功 → running + taskId；网络层失败或被后端拒绝 → failed。
+   * 提交 /api/solve 建任务，成功后自动开始轮询。成功 → running + taskId；网络层失败或被后端拒绝 → failed。
    * running 中拒绝重复提交（按钮禁用之外的第二道保险）。
    * 返回是否成功进入 running。
    */
@@ -147,6 +148,7 @@ export const useSolveStore = defineStore('solve', () => {
       taskId.value = tid
       status.value = 'running'
       persist()
+      startPolling()
       return true
     } catch (e: unknown) {
       status.value = 'failed'

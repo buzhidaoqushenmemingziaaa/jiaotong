@@ -5,13 +5,11 @@
  * 流程：选算例和高峰 →（可选）调参 → 运行 → 轮询进度 → done 后取结果。
  *  - 算例下拉读 /api/cases 的 case_id，高峰选项跟着算例走（TOY6 只有早高峰）。
  *  - 调参都在 ParamPanel 里：时限、τ、权重、高峰客流、预测误差、ε 模式。
- *  - 提交 → store.submit() 成功 → store.startPolling()。任务和结果分两步取，见 stores/solve.ts。
+ *  - 提交 → store.submit()，成功后 store 自己开始轮询，离开本页也不停。任务和结果分两步取，见 stores/solve.ts。
  *  - 失败：只显示后端返回的 error.code 和 error.message，不附带错误码表的文案
  *    （后端的错误码表和它的实际用法并不一致，查表可能给出相反的解释）。
- *
- * 生命周期约定：卸载 stopPolling()（后端任务照跑）；回页 onMounted 见 running 重新 startPolling() 续上。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useCasesStore } from '@/stores/cases'
@@ -87,8 +85,7 @@ async function onRun() {
   if (!canRun.value || submitting.value) return
   submitting.value = true
   try {
-    const ok = await solveStore.submit(buildRequest(caseId.value, peak.value, options.value))
-    if (ok) solveStore.startPolling()
+    await solveStore.submit(buildRequest(caseId.value, peak.value, options.value))
     // 失败路径：store 已转 failed，错误渲染归下方的失败卡
   } finally {
     submitting.value = false
@@ -112,18 +109,12 @@ onMounted(async () => {
     const lastPeak = solveStore.request?.peak
     peak.value = lastPeak && pick.peaks.includes(lastPeak) ? lastPeak : peak.value
   }
-  // 回页续轮询：任务在后端仍在跑，store 里状态还是 running
-  if (isRunning.value) solveStore.startPolling()
 })
 
 /** 回到 idle 重新发起（清掉摘要、失败卡与旧进度） */
 function onReset() {
   solveStore.reset()
 }
-
-onUnmounted(() => {
-  solveStore.stopPolling()
-})
 </script>
 
 <template>
