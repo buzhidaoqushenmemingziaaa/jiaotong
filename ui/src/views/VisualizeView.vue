@@ -206,11 +206,19 @@ const depotIds = computed<string[]>(() => Object.keys(inventory.value?.b ?? {}))
 
 const charts = new Map<string, echarts.ECharts>()
 
-/** 按容器 id 取图，没有就建。Tab 懒渲染时容器还不存在，返回 undefined */
+/**
+ * 按容器 id 取图，没有就建。Tab 懒渲染时容器还不存在，返回 undefined。
+ * 没有结果时整块图表被 v-if 卸载，结果回来后容器是新建的 DOM；
+ * 这时旧实例还连着已销毁的元素，沿用它会画到看不见的地方（页面空白），必须重建
+ */
 function chartOf(id: string) {
   const el = document.getElementById(id)
   if (!el) return undefined
   let c = charts.get(id)
+  if (c && c.getDom() !== el) {
+    c.dispose()
+    c = undefined
+  }
   if (!c || c.isDisposed()) {
     c = echarts.init(el)
     charts.set(id, c)
