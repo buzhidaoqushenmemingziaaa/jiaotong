@@ -121,6 +121,14 @@ const sectionRunMin = computed<number[] | undefined>(() => {
     : undefined
 })
 
+/** 各站停站时间（min），运行图上每站的平段；配置里没有就返回 undefined，按不停站画 */
+const sectionDwellMin = computed<number[] | undefined>(() => {
+  const v = lineCfg.value?.line.dwell_time_s
+  return Array.isArray(v) && v.length === topology.value.stations.length && v.every((x) => typeof x === 'number' && x >= 0)
+    ? v.map((x) => x / 60)
+    : undefined
+})
+
 const timetable = computed(() =>
   buildTimetable({
     routes: routingSpecs.value,
@@ -129,8 +137,17 @@ const timetable = computed(() =>
     dtMin: dtMin.value,
     topo: topology.value,
     sectionRunMin: sectionRunMin.value,
+    sectionDwellMin: sectionDwellMin.value,
   }),
 )
+
+/** 停站时间的说明：配置里各站相同就说秒数，不同就说「各站不同」 */
+const dwellNote = computed(() => {
+  const v = sectionDwellMin.value
+  if (!v) return '未提供'
+  const secs = [...new Set(v.map((x) => Math.round(x * 60)))]
+  return secs.length === 1 ? `各站统一 ${secs[0]} 秒` : '各站不同'
+})
 
 /** 图例名：配置里的交路名优先，否则「rid 起点–终点」 */
 function legendName(r: TimetableRoute): string {
@@ -255,6 +272,9 @@ function heatOption(
 
 // ---------- Tab 1：时空图（运行图） ----------
 
+/** 运行图默认显示的分钟数。停站平段很短，铺满全程看不清，所以先看前一段，可缩放到全程 */
+const VIEW_MIN = 120
+
 /** 当前播放时刻（min），用于运行图上的"现在"竖线 —— 与动画 Tab 共用 animStep */
 const nowMin = computed(
   () => animStep.value * dtMin.value + (animSubframe.value / animSubframes) * dtMin.value,
@@ -286,20 +306,32 @@ function renderSpaceTime() {
   const yLabels = stations.map((s, i) => `${i + 1} ${s}`)
   const totalMin = T.value * dtMin.value
   const tm = timetable.value
+  const zoomEnd = Math.min(100, (VIEW_MIN / totalMin) * 100)
 
-  // 每条斜线 = 一列车一个往返（去程 + 折返停时 + 回程），null 断开两段
-  const series: any[] = tm.trips.map((trip) => ({
-    id: `${trip.rid}-${trip.seq}`,
-    name: nameOfRid.value[trip.rid] ?? trip.rid,
-    type: 'line',
-    data: [...trip.out, null, ...trip.back],
-    connectNulls: false,
-    showSymbol: false,
-    lineStyle: { width: 1.1, color: routeColor(trip.rid), opacity: 0.8 },
-    itemStyle: { color: routeColor(trip.rid) },
-    emphasis: { focus: 'series', lineStyle: { width: 2.2 } },
-    z: 2,
-  }))
+  // 每条折线 = 一列车一个往返（去程 → 终点折返 → 回程），连成一条线。
+  // 换站的点是到点，画一个小圆点；同一站相邻两点之间是停站平段。
+  // 点不能大：30 秒的停站在两小时窗口里只有 3 个像素宽，点大了线会变成一串珠子
+  const codeOf = new Map(tm.trips.map((t) => [`${t.rid}-${t.seq}`, t.code]))
+  const series: any[] = tm.trips.map((trip) => {
+    let prevStation = trip.pts[0]?.[1]
+    const data = trip.pts.map(([t, s]) => {
+      const isArrival = prevStation !== undefined && s !== prevStation
+      prevStation = s
+      return { value: [t, s], symbol: isArrival ? 'circle' : 'none', symbolSize: 2 }
+    })
+    return {
+      id: `${trip.rid}-${trip.seq}`,
+      name: nameOfRid.value[trip.rid] ?? trip.rid,
+      type: 'line',
+      data,
+      showSymbol: true,
+      symbol: 'none',
+      lineStyle: { width: 1.3, color: routeColor(trip.rid), opacity: 0.8 },
+      itemStyle: { color: routeColor(trip.rid) },
+      emphasis: { focus: 'series', lineStyle: { width: 2.2 } },
+      z: 2,
+    }
+  })
   series.push(nowLineSeries())
 
   const opt: EChartsCoreOption = {
@@ -312,7 +344,8 @@ function renderSpaceTime() {
         const v = p.value
         if (!Array.isArray(v) || v.length < 2) return ''
         const idx = Math.round(v[1])
-        return `${p.marker} ${p.seriesName}<br/>时刻 <b>${minLabel(v[0])}</b><br/>车站 ${yLabels[idx] ?? ''}`
+        const code = codeOf.get(p.seriesId)
+        return `${p.marker} ${p.seriesName}<br/>${code ? `编号 <b>${code}</b>（还原时生成，不是真实车次）<br/>` : ''}时刻 <b>${minLabel(v[0])}</b><br/>车站 ${yLabels[idx] ?? ''}`
       },
     },
     legend: {
@@ -339,9 +372,10 @@ function renderSpaceTime() {
       axisTick: { show: false },
       splitLine: { show: true, lineStyle: { color: '#f2f3f5' } },
     },
+    // 默认只看前 VIEW_MIN 分钟，停站平段才看得清；滑块和滚轮可以缩放到全程
     dataZoom: [
-      { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
-      { type: 'slider', xAxisIndex: 0, height: 18, bottom: 8, filterMode: 'none' },
+      { type: 'inside', xAxisIndex: 0, filterMode: 'none', start: 0, end: zoomEnd },
+      { type: 'slider', xAxisIndex: 0, height: 18, bottom: 8, filterMode: 'none', start: 0, end: zoomEnd },
     ],
     series,
   }
@@ -718,14 +752,16 @@ watch(animStep, () => {
         <!-- Tab 1：时空图 -->
         <el-tab-pane label="时空图（运行图）" name="space">
           <div class="st-hint">
-            横轴时刻、纵轴车站；<b>每条斜线 = 一列车一个往返</b>，颜色区分交路，红色虚线是当前时段。
+            横轴时刻、纵轴车站；<b>每条折线 = 一列车一个往返</b>（去程 → 终点折返 → 回程），颜色区分交路，红色虚线是当前时段。
+            <b>小圆点是到站，同一站上的平段是停站</b>。默认显示前两小时，拖动下方滑块或用滚轮缩放可以看全程。
           </div>
           <div id="chart-space" class="echart-box st-box" />
           <div class="sub-title">在线车底校核（红色 a_total 与后端 timeseries 精确一致）</div>
           <div id="chart-load" class="echart-box load-box" />
           <div class="tab-note">
             运行图由 <b>timeseries.a(t) 与交路周期</b> 还原：对发车速率积分得到各趟车的始发时刻，每趟车只跑一个往返。
-            站名、里程、运行时分、交路周期取自算例配置。
+            站间斜率取自算例配置的区间运行时分，停站平段取自配置的停站时间（{{ dwellNote }}）。
+            悬停看到的编号是还原时生成的序号，不是真实车次。
           </div>
         </el-tab-pane>
 
