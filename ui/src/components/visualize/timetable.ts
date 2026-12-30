@@ -8,7 +8,10 @@
  *   reconstruct()      —— 由聚合 a(t)/T_r 积分还原每趟车始发时刻
  *   route_profile()    —— 单程时间 = 区间运行时分 + 停站时间
  *   train_positions()  —— 每趟车只跑一个往返 [t_d, t_d + T_r]，跑完交给下一趟
- * 与参考算法只在画法上不同：每站分成到点和发点两个时刻（中间是停站平段），终点折返也画成平线。
+ * 与参考算法的差别有两处：
+ *   ① 画法：每站分成到点和发点两个时刻（中间是停站平段），终点折返也画成平线；
+ *   ② 错开：按配置的最小行车间隔把各交路的列车在区间上错开（见 spaceDepartures）。
+ *      参考算法对每条交路单独积分，交路之间会给出不可能的过近发车。
  *
  * 时间关系（和算例配置一致）：交路周期 = 2 × 单程（运行时分 + 停站）+ 2 × 折返停时。
  *
@@ -83,6 +86,8 @@ const DEFAULT_TURNBACK_MIN = 5
 const FINE_MIN = 0.25
 /** 单交路最多还原趟数（防异常数据把图拖垮） */
 const MAX_TRIPS_PER_ROUTE = 400
+/** 错开时去程、回程重扫的轮数上限（正常几轮就不再变化，这个上限只是防死循环） */
+const MAX_SPACE_ROUNDS = 30
 
 /** 由 a(t) 累计积分还原始发时刻：λ(τ) = a(τ)/T_r（列/min） */
 function reconstructDeps(
@@ -118,9 +123,123 @@ function reconstructDeps(
   return deps
 }
 
+/** 最小行车间隔（min）。sharedSections 是共线段的区间编号（1 起，区间 m 在站 m 与站 m+1 之间） */
+export interface HeadwaySpec {
+  sharedMin?: number
+  exclusiveMin?: number
+  sharedSections?: number[]
+}
+
+/**
+ * 按最小行车间隔把列车错开，返回调整后的始发时刻和每趟车在终点站多停的时间。
+ *
+ * 由 a(t)/T_r 积分是每条交路各自做的，交路之间互不相干；多条交路共用区间时，会出现
+ * 「两列车不到一分钟先后进入同一区间」这种不可能的开行（实测 SZ14 晚高峰最小 0.76 分钟，
+ * 而配置里的最小间隔是 170 秒）。后端是按通过能力卡的（结算器 C10：每个区间、各交路合计的
+ * 通过量 ≤ 3600 / 最小间隔，列/小时），这里把它落到逐趟车上：逐个区间检查，同方向上后车
+ * 进入某区间的时刻必须不早于前车进入时刻加该区间的最小间隔。进入区间 = 从区间左端站发出。
+ *   - 去程压上了，把这趟车的始发时刻往后推；
+ *   - 回程压上了，不改始发时刻，只让这趟车在终点站多停一会儿再折返（折返停留就是现成的余量）。
+ * 推迟会牵动别的区间（长交路的车在远处被推后，会挤近它在近处区间的前车），所以去程
+ * （从起点端往终点端）和回程（反过来）交替重扫，直到一轮下来不再有变化。
+ * 只往后推，不调换前后次序，不改单程时间。包内参考算法（viz_rail.py）没有这一步。
+ */
+function spaceDepartures(
+  routes: TimetableRoute[],
+  depsOf: number[][],
+  headway?: HeadwaySpec,
+): { dep: number[][]; backDelay: number[][] } {
+  const dep = depsOf.map((d) => d.slice())
+  const backDelay = depsOf.map((d) => d.map(() => 0))
+  if (!headway) return { dep, backDelay }
+
+  const headwayOf = (s: number): number | undefined => {
+    const v = headway.sharedSections?.includes(s) ? headway.sharedMin : headway.exclusiveMin
+    return typeof v === 'number' && v > 0 ? v : undefined
+  }
+
+  /**
+   * 进入事件：s 是区间，h 是该区间的最小间隔；
+   * 去程的 at 是进入时刻相对始发的偏移，回程的 lead 是进入时刻相对回程始发的偏移
+   */
+  interface Ev {
+    ri: number
+    k: number
+    s: number
+    h: number
+    at: number
+    lead: number
+  }
+  const outEvents: Ev[] = []
+  const backEvents: Ev[] = []
+  routes.forEach((route, ri) => {
+    const o = route.stationIdx[0]
+    const n = route.stationIdx.length
+    for (let s = o + 1; s < o + n; s++) {
+      // 区间编号（1 起）= 左侧站序号（0 起）+ 1
+      const h = headwayOf(s)
+      if (h === undefined) continue
+      for (let k = 0; k < (depsOf[ri]?.length ?? 0); k++) {
+        const ev: Ev = {
+          ri,
+          k,
+          s,
+          h,
+          // 去程从区间左端站（站序号 s-1）发出的时刻
+          at: route.departMin[s - 1 - o],
+          // 回程从区间右端站（站序号 s）发出的时刻
+          lead: route.oneWayMin - route.arriveMin[s - o],
+        }
+        outEvents.push(ev)
+        backEvents.push(ev)
+      }
+    }
+  })
+
+  const EPS = 1e-9
+  /** 同一个区间的进入事件，按进入时刻排好依次检查；压到前车最小间隔以内的，用 push 往后错开。返回是否有车被挪动 */
+  const clearSection = (events: Ev[], timeOf: (ev: Ev) => number, push: (ev: Ev, d: number) => void): boolean => {
+    let moved = false
+    let prev = Number.NEGATIVE_INFINITY
+    for (const ev of [...events].sort((x, y) => timeOf(x) - timeOf(y))) {
+      let entry = timeOf(ev)
+      if (entry < prev + ev.h - EPS) {
+        push(ev, prev + ev.h - entry)
+        entry = prev + ev.h
+        moved = true
+      }
+      prev = entry
+    }
+    return moved
+  }
+  const backStart = (ev: Ev) =>
+    dep[ev.ri][ev.k] + routes[ev.ri].oneWayMin + routes[ev.ri].turnbackMin + backDelay[ev.ri][ev.k]
+  const sectionsOf = (events: Ev[]) => [...new Set(events.map((e) => e.s))].sort((x, y) => x - y)
+  const outSections = sectionsOf(outEvents)
+  const backSections = sectionsOf(backEvents).reverse()
+
+  for (let round = 0; round < MAX_SPACE_ROUNDS; round++) {
+    let moved = false
+    for (const s of outSections) {
+      moved = clearSection(outEvents.filter((e) => e.s === s), (ev) => dep[ev.ri][ev.k] + ev.at, (ev, d) => {
+        dep[ev.ri][ev.k] += d
+      }) || moved
+    }
+    for (const s of backSections) {
+      moved = clearSection(backEvents.filter((e) => e.s === s), (ev) => backStart(ev) + ev.lead, (ev, d) => {
+        backDelay[ev.ri][ev.k] += d
+      }) || moved
+    }
+    if (!moved) break
+  }
+
+  return { dep, backDelay }
+}
+
 /**
  * 还原时刻表。a 为 timeseries.a（{rid: [T]}），dtMin 为决策周期 Δ。
  * sectionRunMin 是逐区间运行时分（下标 = 左侧站序号），sectionDwellMin 是各站停站时间（下标 = 站序号），单位都是 min。
+ * headway 是配置里的最小行车间隔，用来把各交路的列车在区间上错开；不给就不做这一步。
  */
 export function buildTimetable(opts: {
   routes: RoutingSpec[]
@@ -130,11 +249,13 @@ export function buildTimetable(opts: {
   topo: TopoLike
   sectionRunMin?: number[]
   sectionDwellMin?: number[]
+  headway?: HeadwaySpec
 }): Timetable {
-  const { routes, a, T, dtMin, topo, sectionRunMin, sectionDwellMin } = opts
+  const { routes, a, T, dtMin, topo, sectionRunMin, sectionDwellMin, headway } = opts
   const horizonMin = T * dtMin
   const out: Timetable = { routes: [], trips: [] }
   const seqOf: Record<string, number> = {}
+  const pending: { route: TimetableRoute; outRel: [number, number][]; backRel: [number, number][]; deps: number[] }[] = []
 
   for (const r of routes) {
     const aSeries = a[r.id]
@@ -179,21 +300,16 @@ export function buildTimetable(opts: {
     const oneWayMin = arriveMin[n - 1]
     const turnbackMin = Math.max(0, (r.cycleMin - 2 * oneWayMin) / 2)
 
-    // 相对始发的折线：去程每个站是「到点、发点」两个点，回程是去程的时刻镜像，终点折返是一条平线
-    const relPts: [number, number][] = [[0, stationIdx[0]]]
+    // 去程折线（相对始发）：每个中途站是「到点、发点」两个点
+    const outRel: [number, number][] = [[0, stationIdx[0]]]
     for (let k = 1; k < n; k++) {
-      relPts.push([arriveMin[k], stationIdx[k]])
-      if (departMin[k] > arriveMin[k]) relPts.push([departMin[k], stationIdx[k]])
+      outRel.push([arriveMin[k], stationIdx[k]])
+      if (departMin[k] > arriveMin[k]) outRel.push([departMin[k], stationIdx[k]])
     }
-    const backOffset = oneWayMin + turnbackMin
-    for (let k = relPts.length - 1; k >= 0; k--) {
-      const [t, s] = relPts[k]
-      const bt = backOffset + oneWayMin - t
-      if (bt > relPts[relPts.length - 1][0]) relPts.push([bt, s])
-    }
-    const homeRel = backOffset + oneWayMin
+    // 回程折线（相对回程始发）：去程的时刻镜像
+    const backRel: [number, number][] = outRel.map(([t, s]): [number, number] => [oneWayMin - t, s]).reverse()
 
-    out.routes.push({
+    const route: TimetableRoute = {
       ...r,
       oneWayMin,
       turnbackMin,
@@ -201,21 +317,36 @@ export function buildTimetable(opts: {
       km: stationIdx.map((s) => topo.cumKm[s] ?? 0),
       arriveMin,
       departMin,
-    })
-
-    for (const dep of reconstructDeps(aSeries, r.cycleMin, horizonMin, dtMin)) {
-      const seq = (seqOf[r.id] = (seqOf[r.id] ?? 0) + 1)
-      out.trips.push({
-        rid: r.id,
-        seq,
-        code: `${r.id}·${String(seq).padStart(2, '0')}`,
-        dep,
-        end: dep + r.cycleMin,
-        homeMin: dep + homeRel,
-        pts: relPts.map(([t, s]) => [dep + t, s]),
-      })
     }
+    out.routes.push(route)
+    pending.push({ route, outRel, backRel, deps: reconstructDeps(aSeries, r.cycleMin, horizonMin, dtMin) })
   }
+
+  // 各交路各自积分出来的始发时刻，再按最小行车间隔在交路之间错开
+  const spaced = spaceDepartures(
+    pending.map((p) => p.route),
+    pending.map((p) => p.deps),
+    headway,
+  )
+
+  pending.forEach((p, i) => {
+    p.deps.forEach((_, k) => {
+      const dep = spaced.dep[i][k]
+      // 回程被错开时，这趟车在终点站多停一会儿再折返
+      const backStart = dep + p.route.oneWayMin + p.route.turnbackMin + spaced.backDelay[i][k]
+      const homeMin = backStart + p.route.oneWayMin
+      const seq = (seqOf[p.route.id] = (seqOf[p.route.id] ?? 0) + 1)
+      out.trips.push({
+        rid: p.route.id,
+        seq,
+        code: `${p.route.id}·${String(seq).padStart(2, '0')}`,
+        dep,
+        end: Math.max(dep + p.route.cycleMin, homeMin),
+        homeMin,
+        pts: [...p.outRel.map(([t, s]) => [dep + t, s] as [number, number]), ...p.backRel.map(([t, s]) => [backStart + t, s] as [number, number])],
+      })
+    })
+  })
   return out
 }
 

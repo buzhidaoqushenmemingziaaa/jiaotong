@@ -31,6 +31,7 @@ import {
   buildTimetable,
   trainsAt,
   tripStops,
+  type HeadwaySpec,
   type RoutingSpec,
   type StopRow,
   type TimetableRoute,
@@ -136,6 +137,19 @@ const sectionDwellMin = computed<number[] | undefined>(() => {
     : undefined
 })
 
+/** 最小行车间隔（min），用来把各交路的列车在区间上错开；配置里没有就不做 */
+const headway = computed<HeadwaySpec | undefined>(() => {
+  const h = lineCfg.value?.line.min_headway_s
+  if (!h || typeof h !== 'object') return undefined
+  const min = (v: unknown) => (typeof v === 'number' && v > 0 ? v / 60 : undefined)
+  const spec: HeadwaySpec = {
+    sharedMin: min(h.shared),
+    exclusiveMin: min(h.exclusive),
+    sharedSections: Array.isArray(h.shared_sections) ? h.shared_sections : [],
+  }
+  return spec.sharedMin === undefined && spec.exclusiveMin === undefined ? undefined : spec
+})
+
 const timetable = computed(() =>
   buildTimetable({
     routes: routingSpecs.value,
@@ -145,6 +159,7 @@ const timetable = computed(() =>
     topo: topology.value,
     sectionRunMin: sectionRunMin.value,
     sectionDwellMin: sectionDwellMin.value,
+    headway: headway.value,
   }),
 )
 
@@ -852,7 +867,8 @@ watch(animStep, () => {
           <div id="chart-load" class="echart-box load-box" />
           <div class="tab-note">
             运行图由 <b>timeseries.a(t) 与交路周期</b> 还原：对发车速率积分得到各趟车的始发时刻，每趟车只跑一个往返。
-            站间斜率取自算例配置的区间运行时分，停站平段取自配置的停站时间（{{ dwellNote }}）。
+            站间斜率取自算例配置的区间运行时分，停站平段取自配置的停站时间（{{ dwellNote }}），
+            各交路的列车按配置的最小行车间隔错开。
             悬停看到的编号是还原时生成的序号，不是真实车次。
           </div>
         </el-tab-pane>

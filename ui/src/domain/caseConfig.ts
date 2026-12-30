@@ -38,6 +38,8 @@ export interface CaseConfig {
     section_length_km?: number[]
     run_time_min?: number[]
     dwell_time_s?: number[]
+    /** 最小行车间隔（秒）：共线段 shared、非共线段 exclusive，以及哪些区间是共线段 */
+    min_headway_s?: { shared?: number; exclusive?: number; shared_sections?: number[] }
     /** 列车定员 */
     capacity_pax: number
     capacity_max_pax?: number
